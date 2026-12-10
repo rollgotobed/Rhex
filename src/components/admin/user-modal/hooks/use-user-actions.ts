@@ -3,7 +3,9 @@
 import { useEffect, useState, useTransition } from "react"
 
 import type { AdminUserDetailResult, AdminUserEditableProfile, AdminUserListItem } from "@/lib/admin-user-management"
+import { buildUserStatusExpirationDraft } from "@/lib/user-status-expiration-presets"
 import { normalizeConfigurableVipLevel } from "@/lib/vip-status"
+import { resolveUserStatusReason } from "@/lib/user-status-reason"
 
 import { buildFallbackProfile, parseResponse, toEditableScopes } from "@/components/admin/user-modal/hooks/utils"
 import type {
@@ -33,6 +35,8 @@ function createInitialPermissionsState(user: AdminUserListItem): PermissionsForm
     message: "",
     feedback: "",
     scopeFeedback: "",
+    adminPermissionFeedback: "",
+    adminPermissionGrants: [],
     zoneScopes: toEditableScopes(user.moderatedZoneScopes, "zoneId"),
     boardScopes: toEditableScopes(user.moderatedBoardScopes, "boardId"),
   }
@@ -95,8 +99,15 @@ export function useUserActions({
       }))
       setPermissionsState((current) => ({
         ...current,
+        adminPermissionGrants: detail?.adminPermissionGrants ?? [],
         zoneScopes: toEditableScopes(sourceUser.moderatedZoneScopes, "zoneId"),
         boardScopes: toEditableScopes(sourceUser.moderatedBoardScopes, "boardId"),
+      }))
+      setAccountState((current) => ({
+        ...current,
+        statusMessage: current.statusMessage || (sourceUser.status === "MUTED" || sourceUser.status === "BANNED"
+          ? resolveUserStatusReason(sourceUser.status, sourceUser.statusReason)
+          : ""),
       }))
       setOperationsState((current) => ({
         ...current,
@@ -317,6 +328,49 @@ export function useUserActions({
     })
   }
 
+  function toggleAdminPermissionGrant(permissionKey: string, allowed: boolean) {
+    setPermissionsState((current) => {
+      const existing = current.adminPermissionGrants.find((item) => item.permissionKey === permissionKey)
+      if (existing?.allowed === allowed) {
+        return {
+          ...current,
+          adminPermissionGrants: current.adminPermissionGrants.filter((item) => item.permissionKey !== permissionKey),
+        }
+      }
+
+      return {
+        ...current,
+        adminPermissionGrants: [
+          ...current.adminPermissionGrants.filter((item) => item.permissionKey !== permissionKey),
+          { permissionKey, allowed },
+        ],
+      }
+    })
+  }
+
+  function saveAdminPermissions() {
+    setPermissionsState((current) => ({ ...current, adminPermissionFeedback: "" }))
+    startTransition(async () => {
+      const response = await fetch("/api/admin/users/permissions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userId: user.id,
+          grants: permissionsState.adminPermissionGrants,
+        }),
+      })
+      const result = await parseResponse<null>(response)
+
+      setPermissionsState((current) => ({
+        ...current,
+        adminPermissionFeedback: result?.message ?? (response.ok ? "管理员权限已保存" : "保存失败"),
+      }))
+      if (response.ok) {
+        refreshData()
+      }
+    })
+  }
+
   function runStatusAction(action: string, confirmText?: string) {
     setAccountState((current) => ({ ...current, statusFeedback: "" }))
     if (confirmText && typeof window !== "undefined" && !window.confirm(confirmText)) {
@@ -341,6 +395,16 @@ export function useUserActions({
       if (result.ok) {
         refreshData()
       }
+    })
+  }
+
+  function setStatusExpirationPreset(days: number | null) {
+    setAccountState((current) => {
+      if (!days) {
+        return { ...current, statusExpiresAtDraft: "" }
+      }
+
+      return { ...current, statusExpiresAtDraft: buildUserStatusExpirationDraft(days) }
     })
   }
 
@@ -513,6 +577,8 @@ export function useUserActions({
       },
       runPermissionAction,
       saveModeratorScopes,
+      saveAdminPermissions,
+      toggleAdminPermissionGrant,
       toggleZoneScope: (id: string) => {
         setPermissionsState((current) => ({
           ...current,
@@ -563,6 +629,7 @@ export function useUserActions({
         setAccountState((current) => ({ ...current, statusExpiresAtDraft: value }))
       },
       runStatusAction,
+      setStatusExpirationPreset,
       setNewPassword: (value: string) => {
         setAccountState((current) => ({ ...current, newPassword: value }))
       },

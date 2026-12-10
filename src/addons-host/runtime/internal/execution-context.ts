@@ -11,12 +11,15 @@
 
 import { promises as fs } from "node:fs"
 
+import type { PrismaClient } from "@prisma/client"
+
 import {
   normalizeMountedAddonPath,
   readJsonFile,
   resolveSafeAddonChildPath,
 } from "@/addons-host/runtime/fs"
 import { readAddonConfigValue, writeAddonConfigValue } from "@/addons-host/runtime/config"
+import { revalidateAddonRuntimeCaches } from "@/addons-host/runtime/cache-invalidation"
 import { addonHasPermission } from "@/addons-host/runtime/permissions"
 import { readAddonSecretValue, writeAddonSecretValue } from "@/addons-host/runtime/secrets"
 import {
@@ -49,6 +52,7 @@ export function buildAddonExecutionContext(addon: LoadedAddonRuntime, input?: {
   request?: Request
   pathname?: string
   searchParams?: URLSearchParams
+  databaseClient?: PrismaClient
 }): AddonExecutionContextBase {
   const permissionSet = addon.permissionSet
   let currentUserPromise: ReturnType<typeof getSessionActorFromRequest> | undefined
@@ -76,7 +80,7 @@ export function buildAddonExecutionContext(addon: LoadedAddonRuntime, input?: {
       )
     }
   }
-  const database = buildAddonDatabaseApi(addon, assertRuntimePermission, prisma)
+  const database = buildAddonDatabaseApi(addon, assertRuntimePermission, input?.databaseClient ?? prisma)
 
   return {
     manifest: addon.manifest,
@@ -175,6 +179,9 @@ export function buildAddonExecutionContext(addon: LoadedAddonRuntime, input?: {
         throwOnError: true,
       })
       await writeAddonConfigValue(addon.manifest.id, configKey, value)
+      const { clearAddonsRuntimeCache } = await import("@/addons-host/runtime/loader")
+      clearAddonsRuntimeCache()
+      revalidateAddonRuntimeCaches(addon.manifest.id)
       await executeAddonActionHook("addon.config.changed.after", {
         addonId: addon.manifest.id,
         configKey,
@@ -199,6 +206,9 @@ export function buildAddonExecutionContext(addon: LoadedAddonRuntime, input?: {
         `addon "${addon.manifest.id}" is not allowed to write secrets`,
       )
       await writeAddonSecretValue(addon.manifest.id, secretKey, value)
+      const { clearAddonsRuntimeCache } = await import("@/addons-host/runtime/loader")
+      clearAddonsRuntimeCache()
+      revalidateAddonRuntimeCaches(addon.manifest.id)
     },
     database,
     backgroundJobs: {

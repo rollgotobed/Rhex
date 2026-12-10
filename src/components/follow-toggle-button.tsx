@@ -1,7 +1,8 @@
 "use client"
 
 import { Heart } from "lucide-react"
-import { useEffect, useState, useTransition, type ComponentProps } from "react"
+import { useRouter } from "next/navigation"
+import { useState, useTransition, type ComponentProps } from "react"
 
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
@@ -22,25 +23,26 @@ interface FollowToggleButtonProps {
   size?: ComponentProps<typeof Button>["size"]
 }
 
-export function FollowToggleButton({
+export function FollowToggleButton(props: FollowToggleButtonProps) {
+  return <FollowToggleButtonContent key={String(props.initialFollowed)} {...props} />
+}
+
+function FollowToggleButtonContent({
   targetType,
   targetId,
   initialFollowed,
-  activeLabel = "取关",
-  inactiveLabel = "关注",
+  activeLabel = "??",
+  inactiveLabel = "??",
   showLabel = false,
   onFollowStateChange,
   className = "",
   variant,
   size,
 }: FollowToggleButtonProps) {
+  const router = useRouter()
   const [followed, setFollowed] = useState(initialFollowed)
   const [isPending, startTransition] = useTransition()
   const label = followed ? activeLabel : inactiveLabel
-
-  useEffect(() => {
-    setFollowed(initialFollowed)
-  }, [initialFollowed])
 
   return (
     <Button
@@ -78,6 +80,9 @@ export function FollowToggleButton({
           const changed = Boolean(result.data?.changed)
           setFollowed(resolvedFollowed)
           onFollowStateChange?.({ followed: resolvedFollowed, changed })
+          if (changed) {
+            router.refresh()
+          }
           toast.success(result.message ?? (resolvedFollowed ? "关注成功" : "已取消关注"))
         })
       }}

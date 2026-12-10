@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
+import { formatCompactNumber, formatNumber } from "@/lib/formatters"
 import { cn } from "@/lib/utils"
 
 interface FavoriteCollectionDialogProps {
@@ -99,7 +100,15 @@ function buildPageTokens(page: number, totalPages: number) {
   return result
 }
 
-export function FavoriteCollectionDialog({
+export function FavoriteCollectionDialog(props: FavoriteCollectionDialogProps) {
+  if (!props.open) {
+    return null
+  }
+
+  return <FavoriteCollectionDialogContent key={`${props.postId}:${props.openMode}`} {...props} />
+}
+
+function FavoriteCollectionDialogContent({
   open,
   postId,
   favored,
@@ -114,10 +123,16 @@ export function FavoriteCollectionDialog({
   const [draftVisibility, setDraftVisibility] = useState<"PUBLIC" | "PRIVATE">("PRIVATE")
   const [draftAllowOtherUsersToContribute, setDraftAllowOtherUsersToContribute] = useState(false)
   const [draftRequireContributionApproval, setDraftRequireContributionApproval] = useState(false)
-  const [feedback, setFeedback] = useState<{ tone: "success" | "error" | "info"; message: string } | null>(null)
+  const [feedback, setFeedback] = useState<{ tone: "success" | "error" | "info"; message: string } | null>(
+    openMode === "newly-favored"
+      ? { tone: "success", message: "收藏成功，可选择加入合集；也可以直接关闭，仅保留默认收藏。" }
+      : null,
+  )
   const [searchDraft, setSearchDraft] = useState("")
   const [searchKeyword, setSearchKeyword] = useState("")
-  const [activeTab, setActiveTab] = useState<"existing" | "create">("existing")
+  const [activeTab, setActiveTab] = useState<"existing" | "create">(
+    openMode === "newly-favored" ? "create" : "existing",
+  )
   const [isPending, startTransition] = useTransition()
 
   const publicCreateEnabled = draftVisibility === "PUBLIC"
@@ -153,18 +168,10 @@ export function FavoriteCollectionDialog({
   }, [postId])
 
   useEffect(() => {
-    if (!open) {
-      return
-    }
-
-    setFeedback(openMode === "newly-favored"
-      ? { tone: "success", message: "收藏成功，可选择加入合集；也可以直接关闭，仅保留默认收藏。" }
-      : null)
-    setActiveTab(openMode === "newly-favored" ? "create" : "existing")
-    setSearchDraft("")
-    setSearchKeyword("")
-    void loadModalData(1, "")
-  }, [loadModalData, open, openMode, postId])
+    queueMicrotask(() => {
+      void loadModalData(1, "")
+    })
+  }, [loadModalData])
 
   function resetCreateDraft() {
     setDraftTitle("")
@@ -414,7 +421,7 @@ export function FavoriteCollectionDialog({
 
               <div className="flex items-center justify-between gap-3">
                 <Badge variant="secondary" className="rounded-full">
-                  共 {data.pagination.total} 个合集
+                  共 <span title={`${formatNumber(data.pagination.total)} 个合集`}>{formatCompactNumber(data.pagination.total)}</span> 个合集
                 </Badge>
                 <Link href="/collections" className="text-xs text-muted-foreground transition hover:text-foreground">
                   查看合集页
@@ -457,7 +464,7 @@ export function FavoriteCollectionDialog({
                           ) : null}
                         </div>
                         {collection.description ? <p className="mt-2 line-clamp-2 text-xs leading-5 text-muted-foreground">{collection.description}</p> : null}
-                        <p className="mt-2 text-xs text-muted-foreground">已收录 {collection.postCount} 帖</p>
+                        <p className="mt-2 text-xs text-muted-foreground" title={`已收录 ${formatNumber(collection.postCount)} 帖`}>已收录 {formatCompactNumber(collection.postCount)} 帖</p>
                       </div>
                       <div className="sm:shrink-0">
                         {collection.alreadyIncluded ? (

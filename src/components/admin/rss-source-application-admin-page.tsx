@@ -1,13 +1,16 @@
 "use client"
 
+import Image from "next/image"
 import Link from "next/link"
 import { useMemo, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
 
+import { AdminPaginationBar } from "@/components/admin/admin-pagination-bar"
 import { Modal } from "@/components/ui/modal"
 import { Button } from "@/components/ui/rbutton"
 import { toast } from "@/components/ui/toast"
 import { formatDateTime } from "@/lib/formatters"
+import { getAvatarUrl } from "@/lib/avatar"
 import type { RssSourceApplicationAdminListItem, RssSourceApplicationAdminPageData } from "@/lib/rss-source-application-admin"
 
 interface RssSourceApplicationAdminPageProps {
@@ -120,23 +123,34 @@ export function RssSourceApplicationAdminPage({ initialData }: RssSourceApplicat
       </div>
 
       <div className="rounded-xl border border-border bg-card">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3 text-sm text-muted-foreground">
-          <span>第 {initialData.pagination.page} / {initialData.pagination.totalPages} 页，共 {initialData.pagination.total} 条</span>
-        </div>
+        {initialData.applications.length > 0 ? (
+          <AdminPaginationBar
+            pagination={initialData.pagination}
+            buildPageHref={buildPageHref}
+            itemLabel="条申请"
+            className="border-b border-border px-4 py-3"
+          />
+        ) : null}
 
         {initialData.applications.length === 0 ? <div className="px-6 py-12 text-center text-sm text-muted-foreground">当前筛选条件下没有收录申请。</div> : null}
 
         <div className="divide-y divide-border">
           {initialData.applications.map((application) => (
             <article key={application.id} className="grid gap-3 px-4 py-4 xl:grid-cols-[minmax(0,1.5fr)_220px_130px_210px]">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full bg-secondary px-2.5 py-1 text-[11px] text-muted-foreground">{application.siteName}</span>
-                  <ApplicationStatusBadge status={application.status} />
+              <div className="flex min-w-0 gap-3">
+                <div className="relative size-11 shrink-0 overflow-hidden rounded-lg border border-border bg-background">
+                  <Image src={getAvatarUrl(application.logoPath, application.siteName)} alt={`${application.siteName} logo`} fill sizes="44px" className="object-cover" unoptimized />
                 </div>
-                <p className="mt-2 break-all text-sm font-medium text-foreground">{application.feedUrl}</p>
-                {application.description ? <p className="mt-2 line-clamp-3 text-sm leading-6 text-muted-foreground">{application.description}</p> : null}
-                {application.reviewNote ? <p className="mt-2 text-xs text-amber-700">审核备注：{application.reviewNote}</p> : null}
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-full bg-secondary px-2.5 py-1 text-[11px] text-muted-foreground">{application.siteName}</span>
+                    <ApplicationStatusBadge status={application.status} />
+                  </div>
+                  <p className="mt-2 break-all text-sm font-medium text-foreground">{application.feedUrl}</p>
+                  {application.logoPath ? <p className="mt-1 break-all text-xs text-muted-foreground">Logo：{application.logoPath}</p> : null}
+                  {application.description ? <p className="mt-2 line-clamp-3 text-sm leading-6 text-muted-foreground">{application.description}</p> : null}
+                  {application.reviewNote ? <p className="mt-2 text-xs text-amber-700">审核备注：{application.reviewNote}</p> : null}
+                </div>
               </div>
               <div className="space-y-1 text-xs text-muted-foreground">
                 <p>申请人：{application.applicantName}</p>
@@ -165,18 +179,12 @@ export function RssSourceApplicationAdminPage({ initialData }: RssSourceApplicat
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-4 py-3 text-xs text-muted-foreground">
-          <div className="flex flex-wrap items-center gap-3">
-            <span>第 {initialData.pagination.page} / {initialData.pagination.totalPages} 页</span>
-            <span>每页 {initialData.pagination.pageSize} 条</span>
-            <span>共 {initialData.pagination.total} 条申请</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <Link href={initialData.pagination.hasPrevPage ? buildPageHref(initialData.pagination.page - 1) : "#"} aria-disabled={!initialData.pagination.hasPrevPage} className={initialData.pagination.hasPrevPage ? "inline-flex h-8 items-center justify-center rounded-full border border-border bg-card px-3 font-medium transition-colors hover:bg-accent hover:text-accent-foreground" : "pointer-events-none inline-flex h-8 items-center justify-center rounded-full border border-border px-3 opacity-40"}>上一页</Link>
-            <span className="inline-flex h-8 items-center rounded-full bg-accent px-3 font-medium text-foreground">{initialData.pagination.page}</span>
-            <Link href={initialData.pagination.hasNextPage ? buildPageHref(initialData.pagination.page + 1) : "#"} aria-disabled={!initialData.pagination.hasNextPage} className={initialData.pagination.hasNextPage ? "inline-flex h-8 items-center justify-center rounded-full border border-border bg-card px-3 font-medium transition-colors hover:bg-accent hover:text-accent-foreground" : "pointer-events-none inline-flex h-8 items-center justify-center rounded-full border border-border px-3 opacity-40"}>下一页</Link>
-          </div>
-        </div>
+        <AdminPaginationBar
+          pagination={initialData.pagination}
+          buildPageHref={buildPageHref}
+          itemLabel="条申请"
+          className="border-t border-border px-4 py-3"
+        />
       </div>
 
       <Modal

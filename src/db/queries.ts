@@ -16,7 +16,9 @@ export const postListInclude = {
       username: true,
       nickname: true,
       avatarPath: true,
+      role: true,
       status: true,
+      level: true,
       vipLevel: true,
       vipExpiresAt: true,
       userBadges: {
@@ -57,6 +59,7 @@ export const postListInclude = {
           type: {
             select: {
               id: true,
+              slug: true,
               name: true,
               color: true,
               iconText: true,

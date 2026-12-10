@@ -27,6 +27,7 @@ import { getSiteSettings } from "@/lib/site-settings"
 import { getZoneBoards, getZoneBySlug, getZonePosts, getZones } from "@/lib/zones"
 import { RssSubscribeButton } from "@/components/rss/rss-subscribe-button"
 import { ForumPostStreamView } from "@/components/forum/forum-post-stream-view"
+import { resolveContentVisibleAdminActor } from "@/lib/admin-scope-permissions"
 
 export const dynamic = "force-dynamic"
 
@@ -107,19 +108,27 @@ export default async function ZonePage(props: PageProps<"/zones/[slug]">) {
 
     minPostVipLevel: 0,
     minReplyVipLevel: 0,
+    postRequiredVerificationTypeIds: [],
+    postRequiredBadgeIds: [],
+    replyRequiredVerificationTypeIds: [],
+    replyRequiredBadgeIds: [],
     requirePostReview: zone.requirePostReview ?? false,
     requireCommentReview: zone.requireCommentReview ?? false,
     showInHomeFeed: true,
-  }, "view")
+  }, "view", settings.pointName)
 
   const rawPage = readSearchParam(searchParams?.page)
   const rawSort = readSearchParam(searchParams?.sort)
   const currentPage = Math.max(1, Number(rawPage ?? "1") || 1)
   const currentSort = normalizeTaxonomyPostSort(rawSort)
+  const postListViewer = {
+    userId: currentUser?.id ?? null,
+    adminActor: await resolveContentVisibleAdminActor(currentUser),
+  }
   const [zoneBoards, postsPage, allBoards, allZones, hotTopics, announcements] = await Promise.all([
     getZoneBoards(params.slug),
     permission.allowed
-      ? getZonePosts(params.slug, currentPage, settings.zonePostPageSize, currentSort)
+      ? getZonePosts(params.slug, currentPage, settings.zonePostPageSize, currentSort, postListViewer)
       : Promise.resolve({ items: [], page: 1, pageSize: settings.zonePostPageSize, total: 0, totalPages: 1, hasPrevPage: false, hasNextPage: false }),
     getBoards(),
     getZones(),
@@ -193,6 +202,7 @@ export default async function ZonePage(props: PageProps<"/zones/[slug]">) {
                   description={zone.description}
                   summary={`当前分区共覆盖 ${zoneBoards.length} 个节点，累计 ${zone.count} 篇内容`}
                   summaryActions={<RssSubscribeButton href={`/zones/${zone.slug}/rss.xml`} label="RSS" />}
+                  defaultVisibleCount={zoneBoards.length + 1}
                   pills={[
 
                     {

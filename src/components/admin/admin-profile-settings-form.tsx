@@ -23,6 +23,7 @@ import {
   PROFILE_HOME_FEED_DISPLAY_MODE_OPTIONS,
   PROFILE_HOME_FEED_LOAD_MODE_OPTIONS,
   PROFILE_LEFT_SIDEBAR_DISPLAY_MODE_OPTIONS,
+  PROFILE_LEFT_SIDEBAR_NAVIGATION_MODE_OPTIONS,
   PROFILE_POST_LINK_DISPLAY_MODE_OPTIONS,
   PROFILE_POST_SLUG_GENERATION_MODE_OPTIONS,
 } from "@/components/admin/admin-basic-settings.constants"
@@ -31,12 +32,22 @@ import {
   POST_LIST_LOAD_MODE_INFINITE,
   POST_LIST_LOAD_MODE_PAGINATION,
 } from "@/lib/post-list-load-mode"
-import type { BuiltInThemePreset, CustomThemeModeConfig, FontSizePreset } from "@/lib/theme"
+import type { BuiltInThemePreset, CustomThemeModeConfig, FontSizePreset, PostContentImageMode, ThemePreference } from "@/lib/theme"
 
 const themePresetKeys: BuiltInThemePreset[] = ["default", "sea", "jade", "amber", "graphite"]
 const fontSizePresetKeys: FontSizePreset[] = ["compact", "normal", "relaxed"]
 const themeModeKeys = ["light", "dark"] as const
 const themeColorKeys: Array<keyof CustomThemeModeConfig> = ["primary", "background", "card", "accent", "border"]
+const interfaceModeOptions: Array<{ value: ThemePreference; label: string }> = [
+  { value: "light", label: "白天模式" },
+  { value: "dark", label: "黑夜模式" },
+  { value: "system", label: "跟随系统" },
+]
+const postContentImageModeOptions: Array<{ value: PostContentImageMode; label: string }> = [
+  { value: "large", label: "大图模式" },
+  { value: "small", label: "小图模式" },
+  { value: "auto", label: "自动模式" },
+]
 const fontSizeFallbackLabels: Record<FontSizePreset, string> = {
   compact: "Small",
   normal: "Medium",
@@ -112,12 +123,12 @@ export function AdminProfileSettingsForm({
     <div className="grid gap-4">
       <SettingsSection
         title={"\u4e3b\u9898\u4e0e\u5b57\u53f7\u9884\u8bbe"}
-        description={"\u5355\u72ec\u7ba1\u7406\u524d\u53f0\u4e3b\u9898\u9884\u8bbe\u3001\u9ed8\u8ba4\u4e3b\u9898\u548c\u5b57\u53f7\u6863\u4f4d\u3002"}
+        description={"\u5355\u72ec\u7ba1\u7406\u524d\u53f0\u4e3b\u9898\u9884\u8bbe\u3001\u684c\u9762\u7aef\u548c\u79fb\u52a8\u7aef\u9ed8\u8ba4\u4e3b\u9898\u4e0e\u5b57\u53f7\u6863\u4f4d\u3002"}
         action={<Badge variant="outline">Appearance</Badge>}
       >
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
           <SettingsSelectField
-            label={"\u9ed8\u8ba4\u4e3b\u9898\u9884\u8bbe"}
+            label={"\u684c\u9762\u7aef\u9ed8\u8ba4\u4e3b\u9898\u9884\u8bbe"}
             value={draft.defaultThemePreset}
             onChange={(value) =>
               updateDraftField(
@@ -125,10 +136,10 @@ export function AdminProfileSettingsForm({
                 value as typeof draft.defaultThemePreset,
               )}
             options={themePresetOptions}
-            description={"\u65b0\u8bbf\u5ba2\u548c\u672a\u8bbe\u7f6e\u672c\u5730\u4e3b\u9898\u7684\u7528\u6237\u9ed8\u8ba4\u4f7f\u7528\u8fd9\u4e2a\u9884\u8bbe\u3002"}
+            description={"\u684c\u9762\u7aef\u65b0\u8bbf\u5ba2\u548c\u672a\u8bbe\u7f6e\u672c\u5730\u4e3b\u9898\u7684\u7528\u6237\u9ed8\u8ba4\u4f7f\u7528\u8fd9\u4e2a\u9884\u8bbe\u3002"}
           />
           <SettingsSelectField
-            label={"\u9ed8\u8ba4\u5b57\u53f7\u9884\u8bbe"}
+            label={"\u684c\u9762\u7aef\u9ed8\u8ba4\u5b57\u53f7\u9884\u8bbe"}
             value={draft.defaultFontSizePreset}
             onChange={(value) =>
               updateDraftField(
@@ -136,7 +147,51 @@ export function AdminProfileSettingsForm({
                 value as typeof draft.defaultFontSizePreset,
               )}
             options={fontSizePresetOptions}
-            description={"\u53ef\u5728\u4e0b\u65b9\u81ea\u5b9a\u4e49\u5c0f\u53f7\u3001\u4e2d\u53f7\u3001\u5927\u53f7\u7684\u5177\u4f53 px \u503c\u3002"}
+            description={"\u684c\u9762\u7aef\u672a\u8bbe\u7f6e\u672c\u5730\u5b57\u53f7\u65f6\u4f7f\u7528\uff0c\u4e0b\u65b9\u53ef\u81ea\u5b9a\u4e49\u5404\u6863\u4f4d px \u503c\u3002"}
+          />
+          <SettingsSelectField
+            label={"\u79fb\u52a8\u7aef\u9ed8\u8ba4\u4e3b\u9898\u9884\u8bbe"}
+            value={draft.defaultMobileThemePreset}
+            onChange={(value) =>
+              updateDraftField(
+                "defaultMobileThemePreset",
+                value as typeof draft.defaultMobileThemePreset,
+              )}
+            options={themePresetOptions}
+            description={"\u79fb\u52a8\u7aef\u65b0\u8bbf\u5ba2\u548c\u672a\u8bbe\u7f6e\u672c\u5730\u4e3b\u9898\u7684\u7528\u6237\u4f1a\u9ed8\u8ba4\u4f7f\u7528\u8fd9\u4e2a\u9884\u8bbe\u3002"}
+          />
+          <SettingsSelectField
+            label={"\u79fb\u52a8\u7aef\u9ed8\u8ba4\u5b57\u53f7\u9884\u8bbe"}
+            value={draft.defaultMobileFontSizePreset}
+            onChange={(value) =>
+              updateDraftField(
+                "defaultMobileFontSizePreset",
+                value as typeof draft.defaultMobileFontSizePreset,
+              )}
+            options={fontSizePresetOptions}
+            description={"\u79fb\u52a8\u7aef\u672a\u8bbe\u7f6e\u672c\u5730\u5b57\u53f7\u65f6\u4f7f\u7528\uff0c\u9002\u5408\u5355\u72ec\u8c03\u6574\u5c0f\u5c4f\u9605\u8bfb\u5bc6\u5ea6\u3002"}
+          />
+          <SettingsSelectField
+            label="默认界面模式"
+            value={draft.defaultPreference}
+            onChange={(value) =>
+              updateDraftField(
+                "defaultPreference",
+                value as typeof draft.defaultPreference,
+              )}
+            options={interfaceModeOptions}
+            description="新访客和未设置本地界面模式的用户默认使用这个模式。"
+          />
+          <SettingsSelectField
+            label="默认贴内图片模式"
+            value={draft.postContentImageMode}
+            onChange={(value) =>
+              updateDraftField(
+                "postContentImageMode",
+                value as typeof draft.postContentImageMode,
+              )}
+            options={postContentImageModeOptions}
+            description="自动模式会在图文混排时使用小图，纯图片内容使用大图。"
           />
         </div>
         <div className="rounded-2xl border border-border bg-muted/20 p-4">
@@ -446,9 +501,20 @@ export function AdminProfileSettingsForm({
                     updateDraftField(
                       "leftSidebarDisplayMode",
                       value as typeof draft.leftSidebarDisplayMode,
-                    )}
+                  )}
                   options={[...PROFILE_LEFT_SIDEBAR_DISPLAY_MODE_OPTIONS]}
-                  description="默认保持现在的三栏布局；隐藏会移除左侧导航；吸附模式会把左侧导航收进最左侧抽屉，可选择首次默认隐藏或打开。"
+                  description="控制左侧导航整体是否显示，以及是否吸附到页面最左侧。"
+                />
+                <SettingsSelectField
+                  label="左侧导航显示模式"
+                  value={draft.leftSidebarNavigationMode}
+                  onChange={(value) =>
+                    updateDraftField(
+                      "leftSidebarNavigationMode",
+                      value as typeof draft.leftSidebarNavigationMode,
+                    )}
+                  options={[...PROFILE_LEFT_SIDEBAR_NAVIGATION_MODE_OPTIONS]}
+                  description="默认模式分开展示分区和节点；树状展示会按分区归类节点，并在各自分区内沿用节点排序。"
                 />
                 <SettingsToggleField
                   label="左侧导航首页入口"
@@ -497,6 +563,13 @@ export function AdminProfileSettingsForm({
                   onChange={(value) =>
                     updateDraftField("userProfileIpLocationEnabled", value)}
                   description="开启后在用户主页基础信息行显示最近登录 IP 的省份或国家/地区，不展示原始 IP。"
+                />
+                <SettingsToggleField
+                  label="用户主页个人介绍"
+                  checked={draft.userProfileIntroductionEnabled}
+                  onChange={(value) =>
+                    updateDraftField("userProfileIntroductionEnabled", value)}
+                  description="关闭后用户主页不再显示“介绍”标签，设置中心也隐藏个人介绍修改入口。"
                 />
                 <SettingsToggleField
                   label="站内搜索"

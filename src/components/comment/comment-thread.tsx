@@ -49,6 +49,12 @@ interface CommentThreadProps {
 
 const REPLY_BOX_FOLLOW_ENTER_OFFSET = 72
 const REPLY_BOX_FOLLOW_EXIT_OFFSET = 20
+const COMMENT_ANCHOR_SCROLL_RETRY_MS = 120
+const COMMENT_ANCHOR_SCROLL_MIN_SETTLE_MS = 1200
+const COMMENT_ANCHOR_SCROLL_MAX_MS = 3200
+const COMMENT_ANCHOR_SCROLL_TOLERANCE = 2
+const COMMENT_ANCHOR_SCROLL_STABLE_ATTEMPTS = 3
+const COMMENT_HIGHLIGHT_CLEAR_DELAY_MS = 4200
 
 type PaginationToken = number | "ellipsis"
 
@@ -131,7 +137,49 @@ function shouldIgnoreReplyShortcut(target: EventTarget | null) {
   return ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)
 }
 
-export function CommentThread({ threadId, comments, flatComments = [], postId, postPath, pointName, tipping, canReply, currentPage, pageSize, total, currentSort, currentDisplayMode, commentLoadMode = COMMENT_LOAD_MODE_PAGINATION, currentUserId, canAcceptAnswer = false, commentsVisibleToAuthorOnly = false, canOfflineOwnComment = false, canOfflineUserComment = false, anonymousReplyEnabled = false, anonymousReplyDefaultChecked = false, anonymousReplySwitchVisible = false, isAdmin = false, adminRole = null, canPinComment = false, markdownEmojiMap, commentEditWindowMinutes = 5, initialVisibleReplies = 10 }: CommentThreadProps) {
+function getCommentAnchorScrollTop(target: HTMLElement) {
+  const scrollElement = document.scrollingElement ?? document.documentElement
+  const targetTop = target.getBoundingClientRect().top + scrollElement.scrollTop
+  const scrollMarginTop = Number.parseFloat(window.getComputedStyle(target).scrollMarginTop)
+  const targetMarginTop = Number.isFinite(scrollMarginTop) ? scrollMarginTop : 0
+  const maxScrollTop = Math.max(0, scrollElement.scrollHeight - window.innerHeight)
+
+  return Math.min(Math.max(0, targetTop - targetMarginTop), maxScrollTop)
+}
+
+function scrollCommentAnchorIntoView(target: HTMLElement, behavior: ScrollBehavior) {
+  const scrollElement = document.scrollingElement ?? document.documentElement
+  const nextScrollTop = getCommentAnchorScrollTop(target)
+
+  if (Math.abs(scrollElement.scrollTop - nextScrollTop) <= COMMENT_ANCHOR_SCROLL_TOLERANCE) {
+    return true
+  }
+
+  window.scrollTo({
+    top: nextScrollTop,
+    behavior,
+  })
+
+  return false
+}
+
+function getCommentThreadStateKey({
+  threadId,
+  comments,
+  flatComments = [],
+  currentPage,
+  pageSize,
+  total,
+  canAcceptAnswer = false,
+}: CommentThreadProps) {
+  return JSON.stringify([threadId, comments, flatComments, currentPage, pageSize, total, canAcceptAnswer])
+}
+
+export function CommentThread(props: CommentThreadProps) {
+  return <CommentThreadContent key={getCommentThreadStateKey(props)} {...props} />
+}
+
+function CommentThreadContent({ threadId, comments, flatComments = [], postId, postPath, pointName, tipping, canReply, currentPage, pageSize, total, currentSort, currentDisplayMode, commentLoadMode = COMMENT_LOAD_MODE_PAGINATION, currentUserId, canAcceptAnswer = false, commentsVisibleToAuthorOnly = false, canOfflineOwnComment = false, canOfflineUserComment = false, anonymousReplyEnabled = false, anonymousReplyDefaultChecked = false, anonymousReplySwitchVisible = false, isAdmin = false, adminRole = null, canPinComment = false, markdownEmojiMap, commentEditWindowMinutes = 5, initialVisibleReplies = 10 }: CommentThreadProps) {
   const pathname = usePathname()
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -159,26 +207,6 @@ export function CommentThread({ threadId, comments, flatComments = [], postId, p
   const replyBoxContainerRef = useRef<HTMLDivElement | null>(null)
   const replyBoxFollowRafRef = useRef<number | null>(null)
   const infiniteSentinelRef = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    setLocalComments(comments)
-  }, [comments])
-
-  useEffect(() => {
-    setLocalFlatComments(flatComments)
-  }, [flatComments])
-
-  useEffect(() => {
-    setLocalTotal(total)
-    setLoadedPage(currentPage)
-    setHasNextInfinitePage(currentPage * pageSize < total)
-    setIsLoadingMoreComments(false)
-    setLoadMoreError("")
-  }, [currentPage, pageSize, total])
-
-  useEffect(() => {
-    setCanAcceptAnswerState(canAcceptAnswer)
-  }, [canAcceptAnswer])
 
   const filteredComments = useMemo(() => {
     if (!showOnlyAuthorComments) {
@@ -322,10 +350,24 @@ export function CommentThread({ threadId, comments, flatComments = [], postId, p
   }, [currentDisplayMode, findRootCommentByCommentId, initialVisibleReplies])
 
   const triggerCommentHighlight = useCallback((commentId: string) => {
-    setHighlightedCommentId(null)
     window.requestAnimationFrame(() => {
-      setHighlightedCommentId(commentId)
+      ensureHighlightedCommentVisible(commentId)
+      setHighlightedCommentId(null)
+      window.requestAnimationFrame(() => {
+        setHighlightedCommentId(commentId)
+      })
     })
+  }, [ensureHighlightedCommentVisible])
+
+  const clearCommentHighlightSearchParam = useCallback((commentId: string) => {
+    const currentUrl = new URL(window.location.href)
+
+    if (currentUrl.searchParams.get("highlight") !== commentId) {
+      return
+    }
+
+    currentUrl.searchParams.delete("highlight")
+    window.history.replaceState(window.history.state, "", `${currentUrl.pathname}${currentUrl.search}${currentUrl.hash}`)
   }, [])
 
   useEffect(() => {
@@ -333,11 +375,6 @@ export function CommentThread({ threadId, comments, flatComments = [], postId, p
       const highlightedFromSearch = searchParams.get("highlight")
       if (highlightedFromSearch) {
         triggerCommentHighlight(highlightedFromSearch)
-        const nextSearchParams = new URLSearchParams(searchParams.toString())
-        nextSearchParams.delete("highlight")
-        const nextSearch = nextSearchParams.toString()
-        const hash = typeof window === "undefined" ? "" : window.location.hash
-        window.history.replaceState(null, "", `${pathname}${nextSearch ? `?${nextSearch}` : ""}${hash}`)
         return
       }
 
@@ -356,55 +393,115 @@ export function CommentThread({ threadId, comments, flatComments = [], postId, p
     return () => {
       window.removeEventListener("hashchange", syncHighlightedCommentFromLocation)
     }
-  }, [pathname, searchParams, triggerCommentHighlight])
+  }, [searchParams, triggerCommentHighlight])
 
   useEffect(() => {
     if (!highlightedCommentId) {
       return
     }
 
-    ensureHighlightedCommentVisible(highlightedCommentId)
-
     let cancelled = false
-    let rafId = 0
-    let attempts = 0
+    let rafId: number | null = null
+    let retryTimeoutId: number | null = null
+    let stableAttempts = 0
+    let hasUsedSmoothScroll = false
+    const startedAt = window.performance.now()
+    const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+
+    const scheduleScrollAttempt = (delay = 0) => {
+      if (cancelled) {
+        return
+      }
+
+      if (delay > 0) {
+        retryTimeoutId = window.setTimeout(() => {
+          retryTimeoutId = null
+          scheduleScrollAttempt()
+        }, delay)
+        return
+      }
+
+      rafId = window.requestAnimationFrame(scrollToHighlightedComment)
+    }
 
     const scrollToHighlightedComment = () => {
+      rafId = null
+
       if (cancelled) {
         return
       }
 
       const target = document.getElementById(`comment-${highlightedCommentId}`)
       if (target) {
-        target.scrollIntoView({
-          behavior: "smooth",
-          block: "start",
-        })
+        const elapsed = window.performance.now() - startedAt
+        const behavior: ScrollBehavior = hasUsedSmoothScroll || prefersReducedMotion ? "auto" : "smooth"
+        const isSettled = scrollCommentAnchorIntoView(target, behavior)
+        hasUsedSmoothScroll = true
+        stableAttempts = isSettled ? stableAttempts + 1 : 0
+
+        if (stableAttempts >= COMMENT_ANCHOR_SCROLL_STABLE_ATTEMPTS && elapsed >= COMMENT_ANCHOR_SCROLL_MIN_SETTLE_MS) {
+          clearCommentHighlightSearchParam(highlightedCommentId)
+          return
+        }
+
+        if (elapsed < COMMENT_ANCHOR_SCROLL_MAX_MS) {
+          scheduleScrollAttempt(COMMENT_ANCHOR_SCROLL_RETRY_MS)
+        }
+
         return
       }
 
-      if (attempts >= 10) {
+      if (window.performance.now() - startedAt >= COMMENT_ANCHOR_SCROLL_MAX_MS) {
         return
       }
 
-      attempts += 1
-      rafId = window.requestAnimationFrame(scrollToHighlightedComment)
+      scheduleScrollAttempt(COMMENT_ANCHOR_SCROLL_RETRY_MS)
     }
 
-    rafId = window.requestAnimationFrame(scrollToHighlightedComment)
+    scheduleScrollAttempt()
 
     const timeoutId = window.setTimeout(() => {
       setHighlightedCommentId((current) => current === highlightedCommentId ? null : current)
-    }, 2600)
+    }, COMMENT_HIGHLIGHT_CLEAR_DELAY_MS)
+
+    const cancelAnchorScrollOnUserIntent = (event: Event) => {
+      if (event.type === "keydown") {
+        const key = (event as KeyboardEvent).key
+        if (!(key === "ArrowUp" || key === "ArrowDown" || key === "PageUp" || key === "PageDown" || key === "Home" || key === "End" || key === " ")) {
+          return
+        }
+      }
+
+      cancelled = true
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId)
+        rafId = null
+      }
+      if (retryTimeoutId !== null) {
+        window.clearTimeout(retryTimeoutId)
+        retryTimeoutId = null
+      }
+      setHighlightedCommentId((current) => current === highlightedCommentId ? null : current)
+    }
+
+    window.addEventListener("wheel", cancelAnchorScrollOnUserIntent, { passive: true })
+    window.addEventListener("touchstart", cancelAnchorScrollOnUserIntent, { passive: true })
+    window.addEventListener("keydown", cancelAnchorScrollOnUserIntent)
 
     return () => {
       cancelled = true
-      if (rafId) {
+      if (rafId !== null) {
         window.cancelAnimationFrame(rafId)
       }
+      if (retryTimeoutId !== null) {
+        window.clearTimeout(retryTimeoutId)
+      }
       window.clearTimeout(timeoutId)
+      window.removeEventListener("wheel", cancelAnchorScrollOnUserIntent)
+      window.removeEventListener("touchstart", cancelAnchorScrollOnUserIntent)
+      window.removeEventListener("keydown", cancelAnchorScrollOnUserIntent)
     }
-  }, [ensureHighlightedCommentVisible, highlightedCommentId])
+  }, [clearCommentHighlightSearchParam, ensureHighlightedCommentVisible, highlightedCommentId])
 
   const updateReplyBoxPinnedLayout = useCallback(() => {
     const element = replyBoxContainerRef.current
@@ -990,10 +1087,7 @@ export function CommentThread({ threadId, comments, flatComments = [], postId, p
       const nextUrl = `${pathname}${search ? `?${search}` : ""}#comment-${commentId}`
       window.history.replaceState(null, "", nextUrl)
       triggerCommentHighlight(commentId)
-      target.scrollIntoView({
-        behavior: "smooth",
-        block: "start",
-      })
+      scrollCommentAnchorIntoView(target, "smooth")
       return
     }
 

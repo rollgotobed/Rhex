@@ -1,19 +1,24 @@
-import { findPostUpdateContext, runPostUpdateTransaction } from "@/db/post-update-queries"
+import { findPostAppendState, findPostUpdateContext, lockPostAppendTarget, runPostUpdateTransaction } from "@/db/post-update-queries"
 import { findPostAttachmentsByPostId } from "@/db/post-attachment-queries"
 
+import type { SessionActor } from "@/lib/auth"
 import { apiError } from "@/lib/api-route"
 import { verifyCreatePostCaptchaWithAddonProviders } from "@/lib/addon-captcha-providers"
 import { readAddonFormFieldsFromBody } from "@/lib/addon-form-fields"
+import { canAdminActorManageBoardWithPermission } from "@/lib/admin-scope-permissions"
 import { resolveHookedStringValue } from "@/lib/addon-hook-values"
+import { resolveBoardSettings } from "@/lib/board-settings"
 import { extractSummaryFromContent } from "@/lib/content"
 import { enforceSensitiveText } from "@/lib/content-safety"
 import { createPostMentionNotifications, stripPostContentUserLinks } from "@/lib/post-mentions"
 import { normalizePostAttachmentInputs, syncPostAttachments } from "@/lib/post-attachments"
 import { processInternalPostCardEmbeds } from "@/lib/post-card-embed.server"
 import { buildPostContentDocument, getAllPostContentText, getPostContentMeta, serializePostContentDocument } from "@/lib/post-content"
+import { isPostStillEditable, resolvePostEditWindowMinutes } from "@/lib/post-edit-window"
 import { normalizeManualTags, syncPostTaxonomy } from "@/lib/post-editor"
 import { getSiteSettings } from "@/lib/site-settings"
 import { validatePostPayload } from "@/lib/validators"
+import { resolveAdminActorFromSessionUser } from "@/lib/moderator-permissions"
 import { queryAddonPosts } from "@/addons-host/runtime/posts"
 import { executeAddonActionHook, executeAddonWaterfallHook } from "@/addons-host/runtime/hooks"
 
@@ -23,13 +28,7 @@ export async function updatePostFlow(input: {
   postId: string
   body: unknown
   request: Request
-  currentUser: {
-    id: number
-    role?: string | null
-    level?: number | null
-    vipLevel?: number | null
-    vipExpiresAt?: Date | string | null
-  }
+  currentUser: SessionActor
 }) {
   const settings = await getSiteSettings()
   const requestUrl = new URL(input.request.url)
@@ -37,6 +36,12 @@ export async function updatePostFlow(input: {
     request: input.request,
     pathname: requestUrl.pathname,
     searchParams: requestUrl.searchParams,
+  }
+  const postCardEmbedOptions = {
+    requestUrl: input.request.url,
+    requestHeaders: input.request.headers,
+    currentPostId: input.postId,
+    postLinkDisplayMode: settings.postLinkDisplayMode,
   }
   const fallbackTitle = "占".repeat(settings.postTitleMinLength)
   const fallbackContent = "文".repeat(settings.postContentMinLength)
@@ -75,15 +80,29 @@ export async function updatePostFlow(input: {
     apiError(404, "帖子不存在")
   }
 
-  const isAdmin = input.currentUser.role === "ADMIN"
+  const adminActor = await resolveAdminActorFromSessionUser(input.currentUser)
+  const canManagePost = Boolean(
+    adminActor
+    && await canAdminActorManageBoardWithPermission(
+      adminActor,
+      "admin.content.manage",
+      post.boardId,
+      post.board.zoneId,
+    ),
+  )
   const existingContentMeta = getPostContentMeta(post.content)
-  const canEditFull = isAdmin || input.currentUser.id === post.authorId
+  const canEditFull = canManagePost || input.currentUser.id === post.authorId
   if (!canEditFull) {
     apiError(403, "没有权限编辑该帖子")
   }
 
-  const editDeadline = new Date(post.createdAt).getTime() + Math.max(0, settings.postEditableMinutes) * 60 * 1000
-  const canEditNormally = isAdmin || (editDeadline > Date.now())
+  const boardSettings = resolveBoardSettings(post.board.zone, post.board)
+  const postEditableMinutes = resolvePostEditWindowMinutes(
+    settings.postEditableMinutes,
+    boardSettings.postEditRules,
+    input.currentUser,
+  )
+  const canEditNormally = canManagePost || isPostStillEditable(post.createdAt, postEditableMinutes)
 
   if (canEditNormally && !appendedContent) {
     await verifyCreatePostCaptchaWithAddonProviders({
@@ -120,7 +139,7 @@ export async function updatePostFlow(input: {
         vipLevel: input.currentUser.vipLevel,
         vipExpiresAt: input.currentUser.vipExpiresAt,
       },
-      uploadOwnerUserIds: isAdmin ? [input.currentUser.id, post.authorId] : [post.authorId],
+      uploadOwnerUserIds: canManagePost ? [input.currentUser.id, post.authorId] : [post.authorId],
       allowedExistingAttachmentIds: existingAttachments.map((attachment) => attachment.id),
     })
     const titleHookResult = await executeAddonWaterfallHook("post.title.value", title, {
@@ -155,10 +174,10 @@ export async function updatePostFlow(input: {
       replyUnlockContentWithCards,
       purchaseUnlockContentWithCards,
     ] = await Promise.all([
-      processInternalPostCardEmbeds(contentSafety.sanitizedText, { requestUrl: input.request.url, requestHeaders: input.request.headers, currentPostId: input.postId }),
-      loginUnlockSafety ? processInternalPostCardEmbeds(loginUnlockSafety.sanitizedText, { requestUrl: input.request.url, requestHeaders: input.request.headers, currentPostId: input.postId }) : "",
-      replyUnlockSafety ? processInternalPostCardEmbeds(replyUnlockSafety.sanitizedText, { requestUrl: input.request.url, requestHeaders: input.request.headers, currentPostId: input.postId }) : "",
-      purchaseUnlockSafety ? processInternalPostCardEmbeds(purchaseUnlockSafety.sanitizedText, { requestUrl: input.request.url, requestHeaders: input.request.headers, currentPostId: input.postId }) : "",
+      processInternalPostCardEmbeds(contentSafety.sanitizedText, postCardEmbedOptions),
+      loginUnlockSafety ? processInternalPostCardEmbeds(loginUnlockSafety.sanitizedText, postCardEmbedOptions) : "",
+      replyUnlockSafety ? processInternalPostCardEmbeds(replyUnlockSafety.sanitizedText, postCardEmbedOptions) : "",
+      purchaseUnlockSafety ? processInternalPostCardEmbeds(purchaseUnlockSafety.sanitizedText, postCardEmbedOptions) : "",
     ])
 
     const normalizedReplyThreshold = replyUnlockContent ? (replyThreshold ?? 1) : undefined
@@ -248,7 +267,7 @@ export async function updatePostFlow(input: {
       })
     })
 
-    await syncPostTaxonomy(input.postId, titleSafety.sanitizedText, finalContent, sanitizedManualTags)
+    const taxonomyResult = await syncPostTaxonomy(input.postId, titleSafety.sanitizedText, finalContent, sanitizedManualTags)
     const updatedPost = (await queryAddonPosts({
       ids: [input.postId],
       statuses: ["NORMAL", "PENDING", "LOCKED", "OFFLINE"],
@@ -276,6 +295,7 @@ export async function updatePostFlow(input: {
       mode: "edit" as const,
       contentAdjusted,
       mentionUserIds,
+      affectedTagSlugs: taxonomyResult.affectedTagSlugs,
     }
   }
 
@@ -283,7 +303,7 @@ export async function updatePostFlow(input: {
     apiError(400, "超过编辑时限后只能追加内容")
   }
 
-  if (!isAdmin && post.lastAppendedAt) {
+  if (!canManagePost && post.lastAppendedAt) {
     const waitMs = APPEND_INTERVAL_MS - (Date.now() - new Date(post.lastAppendedAt).getTime())
     if (waitMs > 0) {
       apiError(429, `追加过于频繁，请 ${Math.ceil(waitMs / (60 * 1000))} 分钟后再试`)
@@ -302,11 +322,8 @@ export async function updatePostFlow(input: {
   const { value: hookedAppendedContent, changed: appendHookAdjusted } = resolveHookedStringValue(appendedContent, appendedContentHookResult.value)
   const appendSafety = await enforceSensitiveText({ scene: "post.content", text: hookedAppendedContent })
   const appendedContentWithCards = await processInternalPostCardEmbeds(appendSafety.sanitizedText, {
-    requestUrl: input.request.url,
-    requestHeaders: input.request.headers,
-    currentPostId: input.postId,
+    ...postCardEmbedOptions,
   })
-  const nextSortOrder = (post.appendices[0]?.sortOrder ?? -1) + 1
   let mentionUserIds = [] as number[]
 
   await executeAddonActionHook("post.update.before", {
@@ -319,6 +336,23 @@ export async function updatePostFlow(input: {
   })
 
   await runPostUpdateTransaction(async (tx) => {
+    if (!await lockPostAppendTarget(tx, input.postId)) {
+      apiError(404, "帖子不存在")
+    }
+
+    const latestAppendState = await findPostAppendState(tx, input.postId)
+    if (!latestAppendState) {
+      apiError(404, "帖子不存在")
+    }
+
+    if (!canManagePost && latestAppendState.lastAppendedAt) {
+      const waitMs = APPEND_INTERVAL_MS - (Date.now() - new Date(latestAppendState.lastAppendedAt).getTime())
+      if (waitMs > 0) {
+        apiError(429, `追加过于频繁，请 ${Math.ceil(waitMs / (60 * 1000))} 分钟后再试`)
+      }
+    }
+
+    const nextSortOrder = (latestAppendState.appendices[0]?.sortOrder ?? -1) + 1
     const activityAt = new Date()
     let nextAppendedContent = appendedContentWithCards
 
@@ -367,5 +401,6 @@ export async function updatePostFlow(input: {
     mode: "append" as const,
     contentAdjusted: appendHookAdjusted || appendSafety.wasReplaced,
     mentionUserIds,
+    affectedTagSlugs: [] as string[],
   }
 }

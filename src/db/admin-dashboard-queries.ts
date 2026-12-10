@@ -141,6 +141,8 @@ async function getAdminDashboardRawDataUncached() {
       pendingVerificationCount: NumericLike
       pendingFriendLinkCount: NumericLike
       pendingRssSourceApplicationCount: NumericLike
+      pendingOAuthClientCount: NumericLike
+      pendingPaymentApplicationCount: NumericLike
       totalFollowerCount: NumericLike
       todayCheckInUserCount: NumericLike
     }>>(Prisma.sql`
@@ -151,6 +153,8 @@ async function getAdminDashboardRawDataUncached() {
         (SELECT COUNT(*) FROM "UserVerification" WHERE status = 'PENDING') AS "pendingVerificationCount",
         (SELECT COUNT(*) FROM "FriendLink" WHERE status = 'PENDING') AS "pendingFriendLinkCount",
         (SELECT COUNT(*) FROM "rss_source_application" WHERE status = 'PENDING') AS "pendingRssSourceApplicationCount",
+        (SELECT COUNT(*) FROM "OAuthClient" WHERE status = 'PENDING') AS "pendingOAuthClientCount",
+        (SELECT COUNT(*) FROM "PaymentApplication" WHERE status = 'PENDING') AS "pendingPaymentApplicationCount",
         (SELECT COALESCE(SUM("followerCount"), 0) FROM "Board") AS "totalFollowerCount",
         (SELECT COUNT(*) FROM "UserCheckInLog" WHERE "checkedInOn" = ${todayKey}) AS "todayCheckInUserCount"
     `),
@@ -214,6 +218,8 @@ async function getAdminDashboardRawDataUncached() {
       pendingVerificationCount: toNumber(resolvedSiteStats?.pendingVerificationCount),
       pendingFriendLinkCount: toNumber(resolvedSiteStats?.pendingFriendLinkCount),
       pendingRssSourceApplicationCount: toNumber(resolvedSiteStats?.pendingRssSourceApplicationCount),
+      pendingOAuthClientCount: toNumber(resolvedSiteStats?.pendingOAuthClientCount),
+      pendingPaymentApplicationCount: toNumber(resolvedSiteStats?.pendingPaymentApplicationCount),
       pendingAdOrderCount,
       activeUserCount7d: toNumber(resolvedUserStats?.activeUserCount7d),
       mutedUserCount: toNumber(resolvedUserStats?.mutedUserCount),
@@ -260,7 +266,7 @@ export async function getAdminStructureRawData(options?: {
 }) {
   const { start: todayStart } = getBusinessDayRange()
 
-  const [zones, boards, todayBoardPostStats] = await Promise.all([
+  const [zones, boards, todayBoardPostStats, verificationTypes, badges] = await Promise.all([
     prisma.zone.findMany({
       where: options?.zoneWhere,
       orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }],
@@ -293,6 +299,11 @@ export async function getAdminStructureRawData(options?: {
         minViewVipLevel: true,
         minPostVipLevel: true,
         minReplyVipLevel: true,
+        postRequiredVerificationTypeIds: true,
+        postRequiredBadgeIds: true,
+        replyRequiredVerificationTypeIds: true,
+        replyRequiredBadgeIds: true,
+        postEditRulesJson: true,
         postListDisplayMode: true,
         postListLoadMode: true,
         moderatorScopes: {
@@ -351,6 +362,13 @@ export async function getAdminStructureRawData(options?: {
         minViewVipLevel: true,
         minPostVipLevel: true,
         minReplyVipLevel: true,
+        postIdentityGateInherit: true,
+        replyIdentityGateInherit: true,
+        postRequiredVerificationTypeIds: true,
+        postRequiredBadgeIds: true,
+        replyRequiredVerificationTypeIds: true,
+        replyRequiredBadgeIds: true,
+        postEditRulesJson: true,
         postListDisplayMode: true,
         postListLoadMode: true,
         moderatorScopes: {
@@ -379,6 +397,11 @@ export async function getAdminStructureRawData(options?: {
             allowUserReply: true,
             allowPostAuthorOfflineComment: true,
             allowUserOfflineOwnComment: true,
+            postRequiredVerificationTypeIds: true,
+            postRequiredBadgeIds: true,
+            replyRequiredVerificationTypeIds: true,
+            replyRequiredBadgeIds: true,
+            postEditRulesJson: true,
             postListDisplayMode: true,
             postListLoadMode: true,
             moderatorScopes: {
@@ -413,11 +436,31 @@ export async function getAdminStructureRawData(options?: {
         boardId: true,
       },
     }),
+    prisma.verificationType.findMany({
+      orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }],
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        status: true,
+      },
+    }),
+    prisma.badge.findMany({
+      orderBy: [{ sortOrder: "asc" }, { createdAt: "desc" }],
+      select: {
+        id: true,
+        name: true,
+        code: true,
+        status: true,
+      },
+    }),
   ])
 
   return {
     zones,
     boards,
     todayBoardPostStats,
+    verificationTypes,
+    badges,
   }
 }

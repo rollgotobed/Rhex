@@ -63,6 +63,7 @@ export const POST = createAdminRouteHandler(async ({ request, adminUser }) => {
   errorMessage: "创建敏感词规则失败",
   logPrefix: "[api/admin/sensitive-words:POST] unexpected error",
   unauthorizedMessage: "无权执行后台操作",
+  permission: "admin.operations.manage",
 })
 
 export const PUT = createAdminRouteHandler(async ({ request, adminUser }) => {
@@ -82,11 +83,19 @@ export const PUT = createAdminRouteHandler(async ({ request, adminUser }) => {
   errorMessage: "更新敏感词规则失败",
   logPrefix: "[api/admin/sensitive-words:PUT] unexpected error",
   unauthorizedMessage: "无权执行后台操作",
+  permission: "admin.operations.manage",
 })
 
 export const DELETE = createAdminRouteHandler(async ({ request, adminUser }) => {
   const requestIp = getRequestIp(request)
   const body = await readJsonBody(request)
+  if (body.clearAll === true) {
+    const result = await prisma.sensitiveWord.deleteMany({})
+    invalidateSensitiveWordRulesCache()
+    await writeAdminLog(adminUser.id, "sensitiveWord.clear", "CONFIG", "all", `清空敏感词规则 ${result.count} 条`, requestIp)
+    return apiSuccess({ deletedCount: result.count }, `已清空 ${result.count} 条规则`)
+  }
+
   if (Array.isArray(body.ids)) {
     const ids = [...new Set(body.ids.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim()))]
 
@@ -115,4 +124,5 @@ export const DELETE = createAdminRouteHandler(async ({ request, adminUser }) => 
   errorMessage: "删除敏感词规则失败",
   logPrefix: "[api/admin/sensitive-words:DELETE] unexpected error",
   unauthorizedMessage: "无权执行后台操作",
+  permission: "admin.operations.manage",
 })

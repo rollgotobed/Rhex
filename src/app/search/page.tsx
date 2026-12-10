@@ -13,7 +13,7 @@ import { SiteHeader } from "@/components/site-header"
 import { Badge } from "@/components/ui/badge"
 import { UserAvatar } from "@/components/user/user-avatar"
 import { getCurrentUser } from "@/lib/auth"
-import { formatNumber, formatRelativeTime } from "@/lib/formatters"
+import { formatCompactNumber, formatNumber, formatRelativeTime } from "@/lib/formatters"
 import { readSearchParam } from "@/lib/search-params"
 import { getConfiguredSiteOrigin } from "@/lib/site-origin"
 import { resolveExternalSearchSiteHost } from "@/lib/site-search-settings"
@@ -32,6 +32,7 @@ import {
   type SearchUserItem,
 } from "@/lib/search"
 import { getSiteSettings } from "@/lib/site-settings"
+import { getPublicUserRoleBadgeLabel } from "@/lib/user-presentation"
 import { cn } from "@/lib/utils"
 
 const POST_SEARCH_PAGE_SIZE = 10
@@ -130,7 +131,7 @@ export default async function SearchPage(props: PageProps<"/search">) {
   return (
     <div className="min-h-screen bg-background">
       <SiteHeader />
-      <main className="mx-auto max-w-[920px] px-4 py-8 lg:px-6">
+      <main className="mx-auto max-w-[1200px] px-1 py-8">
         <div className="flex flex-col gap-5">
           <AddonSlotRenderer slot="search.page.before" />
           <AddonSurfaceRenderer surface="search.page" pathname="/search" props={{ activeScope, hasKeyword, keyword, results: activeData, scopedResults, settings }}>
@@ -236,10 +237,10 @@ function getResultSummary(results: SearchScopedResults | null) {
   if (results.scope === "posts") {
     return results.data.total === null
       ? `当前页返回 ${formatNumber(results.data.items.length)} 条`
-      : `共找到 ${formatNumber(results.data.total)} 条`
+      : `共找到 ${formatCompactNumber(results.data.total)} 条`
   }
 
-  return `共找到 ${formatNumber(results.data.total)} 条，第 ${results.data.page} / ${results.data.totalPages} 页`
+  return `共找到 ${formatCompactNumber(results.data.total)} 条，第 ${results.data.page} / ${results.data.totalPages} 页`
 }
 
 function SearchScopeTabs({
@@ -349,8 +350,8 @@ function BoardSearchResults({ items }: { items: SearchBoardItem[] }) {
             </div>
             <p className="mt-1 line-clamp-2 text-sm leading-6 text-muted-foreground">{board.description}</p>
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              <span>{formatNumber(board.postCount)} 篇帖子</span>
-              <span>{formatNumber(board.followerCount)} 人关注</span>
+              <span title={`${formatNumber(board.postCount)} 篇帖子`}>{formatCompactNumber(board.postCount)} 篇帖子</span>
+              <span title={`${formatNumber(board.followerCount)} 人关注`}>{formatCompactNumber(board.followerCount)} 人关注</span>
               <span>/{board.slug}</span>
             </div>
           </div>
@@ -373,7 +374,7 @@ function TagSearchResults({ items }: { items: SearchTagItem[] }) {
             <Hash className="size-4 shrink-0 text-muted-foreground" />
           </div>
           <div className="mt-4 flex items-center justify-between gap-3 text-xs text-muted-foreground">
-            <span>{formatNumber(tag.postCount)} 篇帖子</span>
+            <span title={`${formatNumber(tag.postCount)} 篇帖子`}>{formatCompactNumber(tag.postCount)} 篇帖子</span>
             <span>{formatRelativeTime(tag.createdAt)}</span>
           </div>
         </Link>
@@ -385,25 +386,30 @@ function TagSearchResults({ items }: { items: SearchTagItem[] }) {
 function UserSearchResults({ items }: { items: SearchUserItem[] }) {
   return (
     <div className="grid gap-3 sm:grid-cols-2">
-      {items.map((user) => (
-        <Link key={user.id} href={`/users/${user.username}`} className="group flex min-h-36 gap-3 rounded-xl border border-border bg-background p-4 transition-colors hover:bg-accent/60">
-          <UserAvatar name={user.displayName} avatarPath={user.avatarPath} size="md" isVip={user.vipLevel > 0} vipLevel={user.vipLevel} />
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <p className="truncate text-sm font-semibold text-foreground group-hover:text-accent-foreground">{user.displayName}</p>
-              {user.role !== "USER" ? <Badge variant="secondary">{user.role === "ADMIN" ? "管理员" : "版主"}</Badge> : null}
-              {user.status === "MUTED" ? <Badge variant="outline">禁言中</Badge> : null}
+      {items.map((user) => {
+        const roleBadgeLabel = getPublicUserRoleBadgeLabel(user)
+        const levelLabel = user.levelName ? `Lv.${user.level} ${user.levelName}` : `Lv.${user.level}`
+
+        return (
+          <Link key={user.id} href={`/users/${user.username}`} className="group flex min-h-36 gap-3 rounded-xl border border-border bg-background p-4 transition-colors hover:bg-accent/60">
+            <UserAvatar name={user.displayName} avatarPath={user.avatarPath} size="md" isVip={user.vipLevel > 0} vipLevel={user.vipLevel} />
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <p className="truncate text-sm font-semibold text-foreground group-hover:text-accent-foreground">{user.displayName}</p>
+                {roleBadgeLabel ? <Badge variant="secondary">{roleBadgeLabel}</Badge> : null}
+                {user.status === "MUTED" ? <Badge variant="outline">禁言中</Badge> : null}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">@{user.username}</p>
+              <p className="mt-2 line-clamp-2 text-sm leading-6 text-muted-foreground">{user.bio}</p>
+              <div className="mt-3 grid grid-cols-3 gap-2 text-xs text-muted-foreground">
+                <span title={`${formatNumber(user.postCount)} 帖子`}>{formatCompactNumber(user.postCount)} 帖子</span>
+                <span title={`${formatNumber(user.followerCount)} 粉丝`}>{formatCompactNumber(user.followerCount)} 粉丝</span>
+                <span>{levelLabel}</span>
+              </div>
             </div>
-            <p className="mt-1 text-xs text-muted-foreground">@{user.username}</p>
-            <p className="mt-2 line-clamp-2 text-sm leading-6 text-muted-foreground">{user.bio}</p>
-            <div className="mt-3 grid grid-cols-3 gap-2 text-xs text-muted-foreground">
-              <span>{formatNumber(user.postCount)} 帖子</span>
-              <span>{formatNumber(user.followerCount)} 粉丝</span>
-              <span>Lv.{user.level}</span>
-            </div>
-          </div>
-        </Link>
-      ))}
+          </Link>
+        )
+      })}
     </div>
   )
 }
@@ -426,7 +432,7 @@ function FavoriteCollectionSearchResults({ items }: { items: SearchFavoriteColle
             <p className="mt-3 line-clamp-2 text-sm leading-6 text-muted-foreground">{collection.description}</p>
           </div>
           <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>{formatNumber(collection.postCount)} 篇内容</span>
+            <span title={`${formatNumber(collection.postCount)} 篇内容`}>{formatCompactNumber(collection.postCount)} 篇内容</span>
             {collection.allowOtherUsersToContribute ? <span>允许投稿</span> : null}
             <span>更新于 {formatRelativeTime(collection.updatedAt)}</span>
           </div>

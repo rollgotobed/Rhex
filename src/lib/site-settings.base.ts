@@ -2,7 +2,7 @@ import type { PostListDisplayMode } from "@/lib/post-list-display"
 import type { PostListLoadMode } from "@/lib/post-list-load-mode"
 import type { CommentLoadMode } from "@/lib/comment-load-mode"
 import type { FooterLinkItem } from "@/lib/shared/config-parsers"
-import type { LeftSidebarDisplayMode, LeftSidebarHomeSettings, PostSlugGenerationMode } from "@/lib/site-settings-app-state"
+import type { LeftSidebarDisplayMode, LeftSidebarHomeSettings, LeftSidebarNavigationMode, PostSlugGenerationMode } from "@/lib/site-settings-app-state"
 import type { SiteSearchSettings } from "@/lib/site-search-settings"
 import type { SiteHeaderAppLinkItem } from "@/lib/site-header-app-links"
 import type { ThemeRuntimeSettings } from "@/lib/theme"
@@ -41,7 +41,9 @@ export interface SiteSettingsBaseData {
   homeSidebarStatsCardEnabled: boolean
   homeSidebarAnnouncementsEnabled: boolean
   userProfileIpLocationEnabled: boolean
+  userProfileIntroductionEnabled: boolean
   leftSidebarDisplayMode: LeftSidebarDisplayMode
+  leftSidebarNavigationMode: LeftSidebarNavigationMode
   leftSidebarHome: LeftSidebarHomeSettings
   postSlugGenerationMode: PostSlugGenerationMode
   footerCopyrightText: string

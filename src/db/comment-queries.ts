@@ -49,6 +49,7 @@ const commentUserSelect = {
   avatarPath: true,
   role: true,
   status: true,
+  level: true,
   vipLevel: true,
   vipExpiresAt: true,
   userBadges: commentDisplayedBadgesInclude,
@@ -67,7 +68,29 @@ const commentUserSelect = {
 
 
 export function findCommentAuthorByUserId(userId: number) {
-  return prisma.user.findUnique({ where: { id: userId } })
+  return prisma.user.findUnique({
+    where: { id: userId },
+    include: {
+      userBadges: {
+        where: {
+          badge: {
+            status: true,
+          },
+        },
+        select: {
+          badgeId: true,
+        },
+      },
+      verificationApplications: {
+        where: {
+          status: "APPROVED",
+        },
+        select: {
+          typeId: true,
+        },
+      },
+    },
+  })
 }
 
 export function findCommentParentById(parentId: string) {
@@ -100,6 +123,23 @@ export function findEditableCommentById(commentId: string) {
       status: true,
       content: true,
       createdAt: true,
+      post: {
+        select: {
+          slug: true,
+          boardId: true,
+          board: {
+            select: {
+              slug: true,
+              zoneId: true,
+              zone: {
+                select: {
+                  slug: true,
+                },
+              },
+            },
+          },
+        },
+      },
     },
   })
 }

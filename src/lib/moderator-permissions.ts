@@ -38,7 +38,9 @@ export interface AdminActor {
   }>
 }
 
-function mapAdminActor(record: SessionActor | ModeratorScopeRecord): AdminActor {
+export type AdminActorSource = Pick<SessionActor, "id" | "username" | "nickname" | "role" | "status">
+
+function mapAdminActor(record: AdminActorSource | ModeratorScopeRecord): AdminActor {
   return {
     id: record.id,
     username: record.username,
@@ -114,6 +116,26 @@ export function buildManagedZoneWhereInput(actor: AdminActor): Prisma.ZoneWhereI
   return zoneIds.length > 0 ? { id: { in: zoneIds } } : { id: { in: [] } }
 }
 
+export function buildVisibleStructureZoneWhereInput(actor: AdminActor): Prisma.ZoneWhereInput | undefined {
+  if (isSiteAdmin(actor)) {
+    return undefined
+  }
+
+  const zoneIds = getManagedZoneIds(actor)
+  const boardIds = getManagedBoardIds(actor)
+  const or: Prisma.ZoneWhereInput[] = []
+
+  if (zoneIds.length > 0) {
+    or.push({ id: { in: zoneIds } })
+  }
+
+  if (boardIds.length > 0) {
+    or.push({ boards: { some: { id: { in: boardIds } } } })
+  }
+
+  return or.length > 0 ? { OR: or } : { id: { in: [] } }
+}
+
 export function buildManagedPostWhereInput(actor: AdminActor): Prisma.PostWhereInput | undefined {
   if (isSiteAdmin(actor)) {
     return undefined
@@ -154,8 +176,17 @@ export function buildManagedCommentWhereInput(actor: AdminActor): Prisma.Comment
   return or.length > 0 ? { OR: or } : { id: { in: [] } }
 }
 
-export async function resolveAdminActorFromSessionUser(user: SessionActor | null): Promise<AdminActor | null> {
-  if (!user || (user.role !== UserRole.ADMIN && user.role !== UserRole.MODERATOR)) {
+export function isAdminActorEligible(user: Pick<AdminActorSource, "role" | "status"> | null | undefined) {
+  return Boolean(
+    user
+    && (user.role === UserRole.ADMIN || user.role === UserRole.MODERATOR)
+    && user.status !== "BANNED"
+    && user.status !== "INACTIVE",
+  )
+}
+
+export async function resolveAdminActorFromSessionUser(user: AdminActorSource | null): Promise<AdminActor | null> {
+  if (!user || !isAdminActorEligible(user)) {
     return null
   }
 
@@ -165,7 +196,7 @@ export async function resolveAdminActorFromSessionUser(user: SessionActor | null
 
   const moderator = await findModeratorActorById(user.id)
 
-  if (!moderator || moderator.role !== UserRole.MODERATOR) {
+  if (!moderator || !isAdminActorEligible(moderator)) {
     return null
   }
 

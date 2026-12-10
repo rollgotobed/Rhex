@@ -134,6 +134,23 @@ export function AdminInteractionSettingsForm({
 
   return (
     <>
+      {activeSubTab === "access" ? (
+        <div className="rounded-xl border border-border p-5 space-y-4">
+          <div>
+            <h3 className="text-sm font-semibold">论坛访问控制</h3>
+            <p className="mt-1 text-xs leading-6 text-muted-foreground">控制游客是否可以直接浏览论坛内容页。登录、注册、帮助、公告和静态资源不受影响。</p>
+          </div>
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            <AdminBooleanSelectField
+              label="必须登录后浏览论坛内容"
+              checked={draft.forumRequireLoginToBrowse}
+              onChange={(value) => updateDraftField("forumRequireLoginToBrowse", value)}
+              description="开启后，游客访问首页、列表、帖子、版块、节点、标签、搜索和用户页时会跳转登录页。"
+            />
+          </div>
+        </div>
+      ) : null}
+
       {activeSubTab === "comments" ? (
         <div className="rounded-xl border border-border p-5 space-y-4">
           <div>
@@ -204,10 +221,10 @@ export function AdminInteractionSettingsForm({
             <TextField label="发帖正文最大字数" value={draft.postContentMaxLength} onChange={(value) => updateDraftField("postContentMaxLength", value)} placeholder="默认 50000，最大 100000" />
             <TextField label="回复正文最小字数" value={draft.commentContentMinLength} onChange={(value) => updateDraftField("commentContentMinLength", value)} placeholder="默认 2，最小 1" />
             <TextField label="回复正文最大字数" value={draft.commentContentMaxLength} onChange={(value) => updateDraftField("commentContentMaxLength", value)} placeholder="默认 2000，最大 20000" />
-            <TextField label="帖子可编辑分钟数" value={draft.postEditableMinutes} onChange={(value) => updateDraftField("postEditableMinutes", value)} placeholder="如 10" />
+            <TextField label="帖子可编辑分钟数" value={draft.postEditableMinutes} onChange={(value) => updateDraftField("postEditableMinutes", value)} placeholder="如 10，-1 为永久" />
             <TextField label="评论可编辑分钟数" value={draft.commentEditableMinutes} onChange={(value) => updateDraftField("commentEditableMinutes", value)} placeholder="如 5" />
           </div>
-          <p className="text-xs leading-6 text-muted-foreground">保存时若最大值小于最小值，会自动按最小值兜底；发帖、编辑帖子、回复、编辑回复都会使用这组限制。可编辑分钟数填 `0` 表示发出后不可再编辑。</p>
+          <p className="text-xs leading-6 text-muted-foreground">保存时若最大值小于最小值，会自动按最小值兜底；发帖、编辑帖子、回复、编辑回复都会使用这组限制。帖子可编辑分钟数填 `-1` 表示永久可编辑，填 `0` 表示发出后不可再编辑。</p>
         </div>
       ) : null}
 
@@ -258,19 +275,21 @@ export function AdminInteractionSettingsForm({
         <div className="rounded-xl border border-border p-5 space-y-4">
           <div>
             <h3 className="text-sm font-semibold">发布门槛</h3>
-            <p className="mt-1 text-xs leading-6 text-muted-foreground">按发帖和回复分别控制邮箱验证与注册时长门槛。后续新的互动验证规则也会继续挂在这一层扩展，不需要再改主设置表。</p>
+            <p className="mt-1 text-xs leading-6 text-muted-foreground">按发帖和回复分别控制邮箱验证、手机验证与注册时长门槛。后续新的互动验证规则也会继续挂在这一层扩展，不需要再改主设置表。</p>
           </div>
           <div className="grid gap-4 xl:grid-cols-2">
             <FieldGroup title="发帖">
               <AdminBooleanSelectField label="发帖需已验证邮箱" checked={draft.postCreateRequireEmailVerified} onChange={(value) => updateDraftField("postCreateRequireEmailVerified", value)} />
+              <AdminBooleanSelectField label="发帖需已验证手机" checked={draft.postCreateRequirePhoneVerified} onChange={(value) => updateDraftField("postCreateRequirePhoneVerified", value)} />
               <TextField label="注册满多少分钟才能发帖" value={draft.postCreateMinRegisteredMinutes} onChange={(value) => updateDraftField("postCreateMinRegisteredMinutes", value)} placeholder="填 0 表示不限制" />
             </FieldGroup>
             <FieldGroup title="回复">
               <AdminBooleanSelectField label="回复需已验证邮箱" checked={draft.commentCreateRequireEmailVerified} onChange={(value) => updateDraftField("commentCreateRequireEmailVerified", value)} />
+              <AdminBooleanSelectField label="回复需已验证手机" checked={draft.commentCreateRequirePhoneVerified} onChange={(value) => updateDraftField("commentCreateRequirePhoneVerified", value)} />
               <TextField label="注册满多少分钟才能回复" value={draft.commentCreateMinRegisteredMinutes} onChange={(value) => updateDraftField("commentCreateMinRegisteredMinutes", value)} placeholder="填 0 表示不限制" />
             </FieldGroup>
           </div>
-          <p className="text-xs leading-6 text-muted-foreground">邮箱门槛只校验账号的 `emailVerifiedAt`；分钟门槛按注册时间到当前时间计算，`0` 表示关闭该限制。</p>
+          <p className="text-xs leading-6 text-muted-foreground">邮箱和手机门槛分别校验账号的 `emailVerifiedAt`、`phoneVerifiedAt`；分钟门槛按注册时间到当前时间计算，`0` 表示关闭该限制。</p>
         </div>
       ) : null}
 

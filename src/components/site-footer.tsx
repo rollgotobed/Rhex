@@ -7,7 +7,6 @@ import packageJson from "../../package.json"
 import { LevelIcon } from "@/components/level-icon"
 import { SiteAnalytics } from "@/components/site-analytics"
 import { getSiteSettings } from "@/lib/site-settings"
-import ShinyText from '@/components/ShinyText';
 import { AddonSlotRenderer, AddonSurfaceRenderer } from "@/addons-host";
 
 function isExternalHref(href: string) {
@@ -91,7 +90,7 @@ export async function SiteFooter() {
   const footerBrandingVisible = settings.footerBrandingVisible === undefined || settings.footerBrandingVisible?true:false
 
   return (
-    <footer className="bg-muted/20">
+    <footer>
       <div className="mx-auto max-w-[1200px] px-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pt-6 sm:px-6 sm:pb-8 lg:px-1">
         <AddonSlotRenderer slot="layout.footer.before" />
         <AddonSurfaceRenderer surface="layout.footer" props={{ footerBrandingVisible, footerCopyrightText, settings }}>
@@ -100,18 +99,7 @@ export async function SiteFooter() {
             <div className="max-w-lg">
               <div className="flex items-center gap-3">
                 <div className="min-w-0">
-                   <div className="text-base font-semibold tracking-tight text-foreground sm:text-lg"> <ShinyText
-  text={"✨ "+settings.siteName}
-  speed={2}
-  delay={0}
-  color="#b5b5b5"
-  shineColor="#ffffff"
-  spread={120}
-  direction="left"
-  yoyo={false}
-  pauseOnHover={false}
-  disabled={false}
-/></div>
+                   <div className="text-base font-semibold tracking-tight text-foreground sm:text-lg">{settings.siteName}</div>
                   <p className="mt-1 text-sm text-muted-foreground">
                   
 {settings.siteSlogan}
@@ -167,7 +155,7 @@ export async function SiteFooter() {
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center rounded-full px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                >Rhex {packageJson.version}</Link></span>
+                >Rhex Plus {packageJson.version}</Link></span>
                 </>
               ) : null}
             </div>

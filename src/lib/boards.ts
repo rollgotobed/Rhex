@@ -3,6 +3,7 @@ import { cache } from "react"
 
 import { findFollowRecord } from "@/db/follow-queries"
 import { resolvePagination } from "@/db/helpers"
+import { shouldBypassPublicPostListCache, type PostListVisibilityViewer } from "@/db/post-list-visibility"
 import { countBoardNormalPosts, findBoardNormalPosts, findBoardPinnedPosts, findZoneBoardIdsById } from "@/db/taxonomy-queries"
 import { normalizeBoardSidebarConfig, type BoardSidebarLinkItem } from "@/lib/board-sidebar-config"
 import { resolveBoardSettings } from "@/lib/board-settings"
@@ -12,11 +13,15 @@ import { resolvePostListDisplayMode, type PostListDisplayMode } from "@/lib/post
 import { dedupeAndMapPinnedPosts, extractPinnedPostIds } from "@/lib/pinned-posts"
 import type { TaxonomyPostSort } from "@/lib/forum-taxonomy-sort"
 import { mapListPost } from "@/lib/post-map"
-import { applyHookedUserPresentationToSitePosts } from "@/lib/user-presentation-server"
-import { findActiveBoardsWithZoneAndPostCount, findBoardBySlugWithZoneAndPostCount, findBoardModeratorsByBoardId } from "@/db/board-read-queries"
+import {
+  applyHookedUserPresentationToNamedItem,
+  applyHookedUserPresentationToSitePosts,
+} from "@/lib/user-presentation-server"
+import { findActiveBoardsWithZoneAndPostCount, findBoardBySlugWithZoneAndPostCount, findBoardModeratorsByBoardId, findZoneModeratorsByZoneId } from "@/db/board-read-queries"
 import type { SitePostItem } from "@/lib/posts"
 import { TAXONOMY_CACHE_TAGS, TAXONOMY_CONTENT_CACHE_TAG } from "@/lib/taxonomy-cache"
 import { getUserDisplayName } from "@/lib/user-display"
+import type { PublicUserRoleBadge } from "@/lib/user-presentation"
 
 
 
@@ -134,23 +139,82 @@ export interface BoardModeratorItem {
   avatarPath: string | null
   vipLevel: number
   role: "USER" | "MODERATOR" | "ADMIN"
+  canEditSettings: boolean
+  canWithdrawTreasury: boolean
+  source: "zone" | "board"
+  roleBadge?: PublicUserRoleBadge | null
+}
+
+export interface BoardModeratorGroups {
+  zoneModerators: BoardModeratorItem[]
+  boardModerators: BoardModeratorItem[]
+}
+
+type BoardModeratorScopeRecord =
+  | Awaited<ReturnType<typeof findBoardModeratorsByBoardId>>[number]
+  | Awaited<ReturnType<typeof findZoneModeratorsByZoneId>>[number]
+
+async function mapBoardModeratorScope(
+  scope: BoardModeratorScopeRecord,
+  source: BoardModeratorItem["source"],
+): Promise<BoardModeratorItem> {
+  const moderator = scope.moderator
+  const presentedModerator = await applyHookedUserPresentationToNamedItem({
+    id: moderator.id,
+    username: moderator.username,
+    displayName: getUserDisplayName(moderator),
+    avatarPath: moderator.avatarPath,
+    role: moderator.role,
+    status: moderator.status,
+    vipLevel: moderator.vipLevel,
+  })
+
+  return {
+    id: moderator.id,
+    username: moderator.username,
+    displayName: presentedModerator.displayName,
+    avatarPath: presentedModerator.avatarPath,
+    vipLevel: moderator.vipLevel ?? 0,
+    role: moderator.role,
+    canEditSettings: scope.canEditSettings,
+    canWithdrawTreasury: scope.canWithdrawTreasury,
+    source,
+    roleBadge: presentedModerator.roleBadge,
+  }
 }
 
 const getCachedBoardModerators = cache(async (boardId: string): Promise<BoardModeratorItem[]> => {
   const scopes = await findBoardModeratorsByBoardId(boardId)
 
-  return scopes.map((scope) => ({
-    id: scope.moderator.id,
-    username: scope.moderator.username,
-    displayName: getUserDisplayName(scope.moderator),
-    avatarPath: scope.moderator.avatarPath ?? null,
-    vipLevel: scope.moderator.vipLevel ?? 0,
-    role: scope.moderator.role,
-  }))
+  return Promise.all(scopes.map((scope) => mapBoardModeratorScope(scope, "board")))
 })
 
 export async function getBoardModerators(boardId: string): Promise<BoardModeratorItem[]> {
   return getCachedBoardModerators(boardId)
+}
+
+const getCachedBoardModeratorGroups = cache(async (
+  boardId: string,
+  zoneId?: string | null,
+): Promise<BoardModeratorGroups> => {
+  const [boardScopes, zoneScopes] = await Promise.all([
+    findBoardModeratorsByBoardId(boardId),
+    zoneId ? findZoneModeratorsByZoneId(zoneId) : Promise.resolve([]),
+  ])
+
+  const [boardModerators, zoneModerators] = await Promise.all([
+    Promise.all(boardScopes.map((scope) => mapBoardModeratorScope(scope, "board"))),
+    Promise.all(zoneScopes.map((scope) => mapBoardModeratorScope(scope, "zone"))),
+  ])
+
+  return {
+    zoneModerators,
+    boardModerators,
+  }
+})
+
+export async function getBoardModeratorGroups(boardId: string, zoneId?: string | null): Promise<BoardModeratorGroups> {
+  return getCachedBoardModeratorGroups(boardId, zoneId)
 }
 
 export interface BoardPostPageResult {
@@ -175,6 +239,7 @@ async function readBoardPosts(
   page = 1,
   pageSize = 30,
   sort: TaxonomyPostSort = "latest",
+  viewer?: PostListVisibilityViewer | null,
 ): Promise<BoardPostPageResult> {
   const board = await getBoardBySlug(slug)
 
@@ -193,14 +258,14 @@ async function readBoardPosts(
   const anonymousMaskIdentity = await getAnonymousMaskDisplayIdentity()
   const zone = board.zoneId ? await findZoneBoardIdsById(board.zoneId) : null
   const zoneBoardIds = zone?.boards.map((item: (typeof zone.boards)[number]) => item.id) ?? [board.id]
-  const pinnedPosts = (await findBoardPinnedPosts(board.id, zoneBoardIds)).filter((post) => sort !== "featured" || post.isFeatured)
+  const pinnedPosts = (await findBoardPinnedPosts(board.id, zoneBoardIds, undefined, viewer)).filter((post) => sort !== "featured" || post.isFeatured)
   const excludedPostIds = extractPinnedPostIds(pinnedPosts)
-  const total = await countBoardNormalPosts(board.id, excludedPostIds, sort)
+  const total = await countBoardNormalPosts(board.id, excludedPostIds, sort, viewer)
   const pagination = resolvePagination({ page, pageSize }, total, [pageSize], pageSize)
 
   if (pagination.page === 1) {
     const { pinnedItems, pinnedPostIds } = dedupeAndMapPinnedPosts(pinnedPosts, (post) => mapListPost(post, anonymousMaskIdentity))
-    const normalPosts = await findBoardNormalPosts(board.id, pinnedPostIds, 1, pagination.pageSize, sort)
+    const normalPosts = await findBoardNormalPosts(board.id, pinnedPostIds, 1, pagination.pageSize, sort, viewer)
     const items = await applyHookedUserPresentationToSitePosts([
       ...pinnedItems,
       ...normalPosts.map((post) => mapListPost(post, anonymousMaskIdentity)),
@@ -217,7 +282,7 @@ async function readBoardPosts(
     }
   }
 
-  const normalPosts = await findBoardNormalPosts(board.id, excludedPostIds, pagination.page, pagination.pageSize, sort)
+  const normalPosts = await findBoardNormalPosts(board.id, excludedPostIds, pagination.page, pagination.pageSize, sort, viewer)
   const items = await applyHookedUserPresentationToSitePosts(
     normalPosts.map((post) => mapListPost(post, anonymousMaskIdentity)),
   )
@@ -247,12 +312,13 @@ export async function getBoardPosts(
   page = 1,
   pageSize = 30,
   sort: TaxonomyPostSort = "latest",
+  viewer?: PostListVisibilityViewer | null,
 ): Promise<BoardPostPageResult> {
-  if (shouldCacheTaxonomyPostPage(page)) {
+  if (!shouldBypassPublicPostListCache(viewer) && shouldCacheTaxonomyPostPage(page)) {
     return getPersistentBoardPosts(slug, page, pageSize, sort)
   }
 
-  return readBoardPosts(slug, page, pageSize, sort)
+  return readBoardPosts(slug, page, pageSize, sort, viewer)
 }
 
 export async function isUserFollowingBoard(userId: number, boardId: string) {

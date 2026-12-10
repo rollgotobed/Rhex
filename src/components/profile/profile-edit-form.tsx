@@ -1,17 +1,41 @@
 "use client"
 
+import dynamic from "next/dynamic"
+import { useRouter } from "next/navigation"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { AlertCircle, Camera, CheckCircle2, LoaderCircle, Mail, PencilLine, Smartphone, UserRound } from "lucide-react"
+import { Camera, LoaderCircle, Mail, PencilLine, Smartphone, UserRound } from "lucide-react"
 
 import { PasswordChangeForm } from "@/components/profile/password-change-form"
 import { Modal } from "@/components/ui/modal"
-import { AvatarCropModal } from "@/components/profile/avatar-crop-modal"
-import { AddonEditor } from "@/components/addon-editor"
 import { UserAvatar } from "@/components/user/user-avatar"
 import { Button } from "@/components/ui/rbutton"
+import { useCurrentUser } from "@/components/current-user-provider"
 import { toast } from "@/components/ui/toast"
+import type { AddonEditorProps } from "@/components/addon-editor"
+import type { AvatarCropModalProps } from "@/components/profile/avatar-crop-modal"
 import type { MarkdownEmojiItem } from "@/lib/markdown-emoji"
 import type { UserProfileVisibility } from "@/lib/user-profile-settings"
+import { markContentMutated, markContentMutationRefreshHandled } from "@/lib/content-mutation-marker.client"
+
+const AvatarCropModal = dynamic<AvatarCropModalProps>(
+  () => import("@/components/profile/avatar-crop-modal").then((module) => module.AvatarCropModal),
+  {
+    ssr: false,
+    loading: () => null,
+  },
+)
+
+const ProfileIntroductionEditor = dynamic<AddonEditorProps>(
+  () => import("@/components/addon-editor").then((module) => module.AddonEditor),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex min-h-[320px] items-center justify-center rounded-xl border border-dashed border-border bg-background/60 text-sm text-muted-foreground">
+        编辑器加载中...
+      </div>
+    ),
+  },
+)
 
 interface ProfileEditFormProps {
   username: string
@@ -38,6 +62,7 @@ interface ProfileEditFormProps {
   avatarMaxFileSizeMb: number
   markdownEmojiMap?: MarkdownEmojiItem[]
   markdownImageUploadEnabled?: boolean
+  profileIntroductionEnabled?: boolean
   initialSection?: ProfileSectionKey
   availableSections?: ProfileSectionKey[]
 }
@@ -126,17 +151,23 @@ export function ProfileEditForm({
   avatarMaxFileSizeMb,
   markdownEmojiMap,
   markdownImageUploadEnabled,
+  profileIntroductionEnabled = true,
   initialSection = "basic",
   availableSections = ["basic", "avatar", "email", "password", "privacy"],
 }: ProfileEditFormProps) {
+  const router = useRouter()
+  const { refresh: refreshCurrentUser } = useCurrentUser()
   const normalizedAvatarMaxFileSizeMb = Number.isFinite(avatarMaxFileSizeMb) && avatarMaxFileSizeMb > 0 ? avatarMaxFileSizeMb : 2
   const normalizedSections = useMemo<ProfileSectionKey[]>(
     () => (availableSections.length > 0 ? availableSections : ["basic"]),
     [availableSections],
   )
-  const [activeSection, setActiveSection] = useState<ProfileSectionKey>(
+  const [requestedActiveSection, setRequestedActiveSection] = useState<ProfileSectionKey>(
     normalizedSections.includes(initialSection) ? initialSection : normalizedSections[0],
   )
+  const activeSection = normalizedSections.includes(requestedActiveSection)
+    ? requestedActiveSection
+    : normalizedSections.includes(initialSection) ? initialSection : normalizedSections[0]
   const [nickname, setNickname] = useState(initialNickname)
   const [bio, setBio] = useState(initialBio)
   const [introduction, setIntroduction] = useState(initialIntroduction)
@@ -179,18 +210,6 @@ export function ProfileEditForm({
   const normalizedSavedAvatarPath = savedAvatarPath.trim()
   const normalizedPendingAvatarPath = pendingAvatarPath.trim()
   const hasSavedAvatar = normalizedSavedAvatarPath.length > 0
-  const avatarChanged = useMemo(() => normalizedPendingAvatarPath !== normalizedSavedAvatarPath, [normalizedPendingAvatarPath, normalizedSavedAvatarPath])
-  const avatarRequiresPayment = avatarChanged && hasSavedAvatar
-  const avatarStatusTitle = avatarChanged
-    ? normalizedPendingAvatarPath
-      ? "新头像已上传，尚未保存"
-      : "头像已重置，尚未保存"
-    : "头像设置已保存"
-  const avatarStatusDescription = avatarChanged
-    ? normalizedPendingAvatarPath
-      ? "当前页面预览的是新头像。请点击“确认保存头像”完成最后一步，否则离开页面后不会生效。"
-      : "当前操作会恢复默认头像。请点击右侧“确认保存头像”完成最后一步。"
-    : ""
   const nicknameHint = nicknameChangePointCost > 0
     ? nicknameChanged
       ? `本次修改昵称将扣除 ${nicknameChangePointCost} ${pointName}。${nicknameChangePriceDescription ? `${nicknameChangePriceDescription}。` : ""}昵称全站唯一。`
@@ -203,14 +222,8 @@ export function ProfileEditForm({
     : `${introductionChangePriceDescription ? `${introductionChangePriceDescription}，` : ""}当前修改介绍免费，支持 Markdown。`
   const avatarHint = avatarChangePointCost > 0
     ? !hasSavedAvatar
-      ? avatarChanged
-        ? `这是你首次设置头像，本次保存免费。${avatarChangePriceDescription ? `${avatarChangePriceDescription}。` : ""}上传后需手动确认保存。`
-        : `你还没有上传过头像，首次设置免费。${avatarChangePriceDescription ? `${avatarChangePriceDescription}。` : ""}上传后需手动确认保存。`
-      : avatarRequiresPayment
-        ? normalizedPendingAvatarPath
-          ? `本次更换头像将扣除 ${avatarChangePointCost} ${pointName}。${avatarChangePriceDescription ? `${avatarChangePriceDescription}。` : ""}上传后需手动确认保存。`
-          : `本次重置头像将扣除 ${avatarChangePointCost} ${pointName}。${avatarChangePriceDescription ? `${avatarChangePriceDescription}。` : ""}重置后会恢复默认头像。`
-        : `更换头像或重置头像需消耗 ${avatarChangePointCost} ${pointName}。${avatarChangePriceDescription ? `${avatarChangePriceDescription}。` : ""}上传后需手动确认保存。`
+      ? `你还没有设置头像，首次设置免费。${avatarChangePriceDescription ? `${avatarChangePriceDescription}。` : ""}`
+      : `更换头像或重置头像将消耗 ${avatarChangePointCost} ${pointName}。${avatarChangePriceDescription ? `${avatarChangePriceDescription}。` : ""}`
     : `${avatarChangePriceDescription ? `${avatarChangePriceDescription}，` : ""}首次设置、更换头像和重置头像当前都免费。`
   const avatarRules = [
     avatarChangePointCost > 0
@@ -220,9 +233,7 @@ export function ProfileEditForm({
     "若发现违规头像，将视情况做封禁账号处理。",
   ]
 
-  useEffect(() => {
-    setActiveSection(normalizedSections.includes(initialSection) ? initialSection : normalizedSections[0])
-  }, [initialSection, normalizedSections])
+
 
   useEffect(() => {
     return () => {
@@ -265,12 +276,29 @@ export function ProfileEditForm({
     setCropSourceFile(null)
   }
 
-  async function uploadAvatarFile(file: File) {
+  function refreshAfterProfileMutation() {
+    const marker = markContentMutated()
+    markContentMutationRefreshHandled(window.location.pathname, marker)
+    void refreshCurrentUser()
+    router.refresh()
+  }
+
+  function showAvatarSaveSuccess(result: { data?: { avatarPointCost?: unknown } }, fallbackPointCost: number) {
+    const responsePointCost = Number(result.data?.avatarPointCost)
+    const consumedPointCost = Number.isFinite(responsePointCost)
+      ? Math.max(0, responsePointCost)
+      : Math.max(0, fallbackPointCost)
+
+    toast.success(`头像保存成功，消耗 ${consumedPointCost} ${pointName}`, "头像保存成功")
+  }
+
+  async function saveAvatarFile(file: File) {
     const fallbackPreviewUrl = previewUrl || pendingAvatarPath || savedAvatarPath || initialAvatarPath || ""
     const nextPreviewUrl = URL.createObjectURL(file)
 
     updatePreviewUrl(nextPreviewUrl)
     setUploading(true)
+    setAvatarSaving(true)
 
     const formData = new FormData()
     formData.append("file", file)
@@ -288,16 +316,24 @@ export function ProfileEditForm({
       }
 
       const uploadedPath = result.data?.urlPath ?? ""
-      setPendingAvatarPath(uploadedPath)
-      updatePreviewUrl(uploadedPath || nextPreviewUrl)
+      if (!uploadedPath) {
+        throw new Error("头像上传成功，但未返回文件地址")
+      }
+
+      const profileResult = await updateAvatarProfile(uploadedPath)
+      const nextAvatarPath = profileResult.data?.avatarPath ?? uploadedPath
+      setSavedAvatarPath(nextAvatarPath)
+      setPendingAvatarPath(nextAvatarPath)
+      updatePreviewUrl(nextAvatarPath)
       clearCropSource()
-      toast.success("新头像已进入预览，请点击“确认保存头像”完成最后一步", "头像待保存")
+      showAvatarSaveSuccess(profileResult, hasSavedAvatar ? avatarChangePointCost : 0)
     } catch (error) {
       updatePreviewUrl(fallbackPreviewUrl)
-      toast.error(error instanceof Error ? error.message : "头像上传失败", "头像上传失败")
+      toast.error(error instanceof Error ? error.message : "头像保存失败", "头像保存失败")
       throw error
     } finally {
       setUploading(false)
+      setAvatarSaving(false)
     }
   }
 
@@ -322,7 +358,7 @@ export function ProfileEditForm({
       body: JSON.stringify({
         nickname: payload.nickname ?? nickname,
         bio: payload.bio ?? bio,
-        introduction: payload.introduction ?? introduction,
+        ...(profileIntroductionEnabled ? { introduction: payload.introduction ?? introduction } : {}),
         gender: payload.gender ?? gender,
         avatarPath: payload.avatarPath ?? savedAvatarPath,
         email: payload.email ?? email,
@@ -330,7 +366,7 @@ export function ProfileEditForm({
         phone: payload.phone ?? phone,
         phoneCode: payload.phoneCode ?? "",
         activityVisibility: payload.activityVisibility ?? activityVisibility,
-        introductionVisibility: payload.introductionVisibility ?? introductionVisibility,
+        ...(profileIntroductionEnabled ? { introductionVisibility: payload.introductionVisibility ?? introductionVisibility } : {}),
       }),
     })
 
@@ -340,10 +376,39 @@ export function ProfileEditForm({
       throw new Error(result.message ?? "保存失败")
     }
 
+    refreshAfterProfileMutation()
+
+    return result
+  }
+
+  async function updateAvatarProfile(avatarPath: string) {
+    const response = await fetch("/api/profile/update", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        updateScope: "avatar",
+        avatarPath,
+      }),
+    })
+
+    const result = await response.json()
+
+    if (!response.ok) {
+      throw new Error(result.message ?? "头像保存失败")
+    }
+
+    refreshAfterProfileMutation()
+
     return result
   }
 
   async function handleVisibilityChange(field: "activity" | "introduction", nextVisibility: UserProfileVisibility) {
+    if (field === "introduction" && !profileIntroductionEnabled) {
+      return
+    }
+
     setPrivacySavingKey(field)
 
     try {
@@ -401,6 +466,10 @@ export function ProfileEditForm({
 
   async function handleIntroductionSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!profileIntroductionEnabled) {
+      return
+    }
+
     setIntroductionLoading(true)
 
     try {
@@ -440,7 +509,7 @@ export function ProfileEditForm({
   }
 
   async function handleAvatarCropConfirm(croppedFile: File) {
-    await uploadAvatarFile(croppedFile)
+    await saveAvatarFile(croppedFile)
   }
 
   async function handleAvatarOriginalUpload() {
@@ -448,19 +517,19 @@ export function ProfileEditForm({
       return
     }
 
-    await uploadAvatarFile(cropSourceFile)
+    await saveAvatarFile(cropSourceFile)
   }
 
-  async function handleAvatarSave() {
+  async function handleAvatarReset() {
     setAvatarSaving(true)
 
     try {
-      const result = await updateProfile({ avatarPath: pendingAvatarPath })
-      const nextAvatarPath = result.data?.avatarPath ?? pendingAvatarPath
+      const result = await updateAvatarProfile("")
+      const nextAvatarPath = result.data?.avatarPath ?? ""
       setSavedAvatarPath(nextAvatarPath)
       setPendingAvatarPath(nextAvatarPath)
       updatePreviewUrl(nextAvatarPath)
-      toast.success(result.message ?? "头像已更新", "头像保存成功")
+      showAvatarSaveSuccess(result, hasSavedAvatar ? avatarChangePointCost : 0)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "保存失败", "头像保存失败")
     } finally {
@@ -575,7 +644,7 @@ export function ProfileEditForm({
               key={section}
               label={profileSectionLabels[section]}
               active={activeSection === section}
-              onClick={() => setActiveSection(section)}
+              onClick={() => setRequestedActiveSection(section)}
             />
           ))}
         </div>
@@ -629,21 +698,23 @@ export function ProfileEditForm({
               <p className="text-xs text-muted-foreground">{bio.length}/200</p>
             </div>
 
-            <div className="space-y-2">
-              <div className="flex items-start justify-between gap-4">
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium">个人介绍</p>
-                  <p className="mt-2 text-xs text-muted-foreground">{introductionHint}</p>
-                  <p className="mt-2 text-xs text-muted-foreground">
-                    {introduction.trim() ? `当前已填写 ${introduction.length} 个字符。` : "当前还没有填写个人介绍。"}
-                  </p>
+            {profileIntroductionEnabled ? (
+              <div className="space-y-2">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium">个人介绍</p>
+                    <p className="mt-2 text-xs text-muted-foreground">{introductionHint}</p>
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      {introduction.trim() ? `当前已填写 ${introduction.length} 个字符。` : "当前还没有填写个人介绍。"}
+                    </p>
+                  </div>
+                  <Button type="button" variant="outline" onClick={() => setShowIntroductionModal(true)}>
+                    <PencilLine className="mr-2 h-4 w-4" />
+                    修改介绍
+                  </Button>
                 </div>
-                <Button type="button" variant="outline" onClick={() => setShowIntroductionModal(true)}>
-                  <PencilLine className="mr-2 h-4 w-4" />
-                  修改介绍
-                </Button>
               </div>
-            </div>
+            ) : null}
           </div>
 
           <Button disabled={profileLoading}>{profileLoading ? "保存中..." : "保存基础资料"}</Button>
@@ -662,7 +733,7 @@ export function ProfileEditForm({
               </div>
               <div>
                 <p className="text-base font-semibold">当前头像</p>
-                <p className="mt-2 text-sm text-muted-foreground">支持图片上传，先裁剪再上传，并在保存前预览最终效果。</p>
+                <p className="mt-2 text-sm text-muted-foreground">选择图片后，可直接使用原图或剪裁取景并提交保存。</p>
                 <p className="mt-1 text-xs text-muted-foreground">{avatarHint}</p>
                 <p className="mt-1 text-xs text-muted-foreground">建议使用清晰正方形头像，大小控制在 {normalizedAvatarMaxFileSizeMb}MB 以内。</p>
               </div>
@@ -675,24 +746,11 @@ export function ProfileEditForm({
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => {
-                  setPendingAvatarPath("")
-                  updatePreviewUrl("")
-                }}
+                onClick={handleAvatarReset}
                 disabled={uploading || avatarSaving || (!normalizedPendingAvatarPath && !normalizedSavedAvatarPath)}
               >
-                重置头像
+                {avatarSaving ? "保存中..." : "重置头像"}
               </Button>
-              <Button type="button" size="lg" onClick={handleAvatarSave} disabled={uploading || avatarSaving || !avatarChanged} className={avatarChanged ? "shadow-sm" : undefined}>
-                {avatarSaving ? "保存中..." : avatarChanged ? "确认保存头像" : "头像已保存"}
-              </Button>
-            </div>
-          </div>
-          <div className={avatarChanged ? "flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-amber-900" : "flex items-start gap-3 rounded-xl border border-border bg-secondary/40 px-4 py-3 text-muted-foreground"}>
-            {avatarChanged ? <AlertCircle className="mt-0.5 size-4 shrink-0" /> : <CheckCircle2 className="mt-0.5 size-4 shrink-0" />}
-            <div className="space-y-1">
-              <p className="text-sm font-medium text-foreground">{avatarStatusTitle}</p>
-              <p className="text-xs leading-6">{avatarStatusDescription}</p>
             </div>
           </div>
           <div className="grid gap-3 sm:grid-cols-3">
@@ -711,17 +769,19 @@ export function ProfileEditForm({
         </div>
       ) : null}
 
-      <AvatarCropModal
-        key={cropSourceUrl || "avatar-crop-modal"}
-        open={Boolean(cropSourceUrl)}
-        imageSrc={cropSourceUrl}
-        imageName={cropSourceName}
-        imageType={cropSourceType}
-        previewName={nickname || username}
-        onClose={clearCropSource}
-        onConfirm={handleAvatarCropConfirm}
-        onUploadOriginal={handleAvatarOriginalUpload}
-      />
+      {cropSourceUrl ? (
+        <AvatarCropModal
+          key={cropSourceUrl}
+          open={Boolean(cropSourceUrl)}
+          imageSrc={cropSourceUrl}
+          imageName={cropSourceName}
+          imageType={cropSourceType}
+          previewName={nickname || username}
+          onClose={clearCropSource}
+          onConfirm={handleAvatarCropConfirm}
+          onUploadOriginal={handleAvatarOriginalUpload}
+        />
+      ) : null}
 
       {activeSection === "email" ? (
         <form onSubmit={handleEmailSubmit} className="space-y-5 rounded-xl bg-card p-5">
@@ -812,7 +872,9 @@ export function ProfileEditForm({
         <div className="space-y-5 rounded-xl bg-card p-5">
           <div>
             <p className="text-sm font-medium">主页隐私</p>
-            <p className="mt-1 text-xs text-muted-foreground">分别控制“活动轨迹”和“介绍”在主页上的可见范围，登录公开表示只有登录后才能查看。</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {profileIntroductionEnabled ? "分别控制“活动轨迹”和“介绍”在主页上的可见范围，登录公开表示只有登录后才能查看。" : "控制“活动轨迹”在主页上的可见范围，登录公开表示只有登录后才能查看。"}
+            </p>
           </div>
 
           <div className="grid gap-4 xl:grid-cols-2">
@@ -824,14 +886,16 @@ export function ProfileEditForm({
               currentDescription={getActivityVisibilityDescription(activityVisibility)}
               onChange={(nextVisibility) => handleVisibilityChange("activity", nextVisibility)}
             />
-            <PrivacyVisibilityCard
-              title="介绍"
-              description="控制主页里“介绍”标签的详细内容。"
-              value={introductionVisibility}
-              saving={privacySavingKey === "introduction"}
-              currentDescription={getIntroductionVisibilityDescription(introductionVisibility)}
-              onChange={(nextVisibility) => handleVisibilityChange("introduction", nextVisibility)}
-            />
+            {profileIntroductionEnabled ? (
+              <PrivacyVisibilityCard
+                title="介绍"
+                description="控制主页里“介绍”标签的详细内容。"
+                value={introductionVisibility}
+                saving={privacySavingKey === "introduction"}
+                currentDescription={getIntroductionVisibilityDescription(introductionVisibility)}
+                onChange={(nextVisibility) => handleVisibilityChange("introduction", nextVisibility)}
+              />
+            ) : null}
           </div>
         </div>
       ) : null}
@@ -868,47 +932,52 @@ export function ProfileEditForm({
         </form>
       </Modal>
 
-      <Modal
-        open={showIntroductionModal}
-        title="修改个人介绍"
-        hideHeaderCloseButtonOnMobile
-        description="个人介绍支持 Markdown，提交后会按当前身份即时结算。"
-        onClose={() => {
-          setPendingIntroduction(introduction)
-          setShowIntroductionModal(false)
-        }}
-        footer={
-          <div className="flex justify-end gap-3">
-            <Button type="button" variant="outline" onClick={() => {
-              setPendingIntroduction(introduction)
-              setShowIntroductionModal(false)
-            }}>
-              取消
-            </Button>
-            <Button type="submit" form="introduction-edit-form" disabled={introductionLoading}>
-              {introductionLoading ? "保存中..." : "确认修改"}
-            </Button>
-          </div>
-        }
-      >
-        <form id="introduction-edit-form" onSubmit={handleIntroductionSubmit} className="space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-sm font-medium">个人介绍</p>
-            <span className="text-xs text-muted-foreground">{pendingIntroduction.length}/20000</span>
-          </div>
-          <AddonEditor
-            context="profile"
-            value={pendingIntroduction}
-            onChange={setPendingIntroduction}
-            minHeight={320}
-            uploadFolder="profiles"
-            markdownEmojiMap={markdownEmojiMap}
-            markdownImageUploadEnabled={markdownImageUploadEnabled}
-            placeholder="写一段更完整的自我介绍、经历、兴趣或作品清单。支持 Markdown 语法。"
-          />
-          <p className="text-xs text-muted-foreground">{introductionHint}</p>
-        </form>
-      </Modal>
+      {profileIntroductionEnabled ? (
+        <Modal
+          open={showIntroductionModal}
+          title="修改个人介绍"
+          hideHeaderCloseButtonOnMobile
+          description="个人介绍支持 Markdown，提交后会按当前身份即时结算。"
+          onClose={() => {
+            setPendingIntroduction(introduction)
+            setShowIntroductionModal(false)
+          }}
+          footer={
+            <div className="flex justify-end gap-3">
+              <Button type="button" variant="outline" onClick={() => {
+                setPendingIntroduction(introduction)
+                setShowIntroductionModal(false)
+              }}>
+                取消
+              </Button>
+              <Button type="submit" form="introduction-edit-form" disabled={introductionLoading}>
+                {introductionLoading ? "保存中..." : "确认修改"}
+              </Button>
+            </div>
+          }
+        >
+          <form id="introduction-edit-form" onSubmit={handleIntroductionSubmit} className="space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-sm font-medium">个人介绍</p>
+              <span className="text-xs text-muted-foreground">{pendingIntroduction.length}/20000</span>
+            </div>
+            {showIntroductionModal ? (
+              <ProfileIntroductionEditor
+                context="profile"
+                value={pendingIntroduction}
+                onChange={setPendingIntroduction}
+                minHeight={320}
+                uploadFolder="profiles"
+                markdownEmojiMap={markdownEmojiMap}
+                markdownImageUploadEnabled={markdownImageUploadEnabled}
+                renderFullscreenInDialogPortal
+                placeholder="写一段更完整的自我介绍、经历、兴趣或作品清单。支持 Markdown 语法。"
+              />
+            ) : null}
+            <p className="text-xs text-muted-foreground">{introductionHint}</p>
+          </form>
+        </Modal>
+      ) : null}
     </div>
   )
 }

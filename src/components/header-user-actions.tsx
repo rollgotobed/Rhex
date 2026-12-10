@@ -2,10 +2,12 @@
 
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
-import { Bell, Gem, LayoutDashboard, LogOut, Medal, MessageSquareMore, Settings, TrendingUp, User, Wallet } from "lucide-react"
+import { Gem, LayoutDashboard, LogOut, Medal, MessageSquareMore, Settings, TrendingUp, User, Wallet } from "lucide-react"
 
 import { useInboxRealtime } from "@/components/inbox-realtime-provider"
 import { useCurrentUser, type CurrentUserClient } from "@/components/current-user-provider"
+import { HeaderNotificationsPopover } from "@/components/notification/header-notifications-popover"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,6 +21,7 @@ import {
 import { Button } from "@/components/ui/rbutton"
 import { UserAvatar } from "@/components/user/user-avatar"
 import { buildLoginHrefWithRedirect, getCurrentBrowserAuthRedirectTarget } from "@/lib/auth-redirect"
+import { getPublicUidLabel } from "@/lib/user-presentation"
 import { cn } from "@/lib/utils"
 import { getVipLevel, isVipActive } from "@/lib/vip-status"
 
@@ -59,6 +62,24 @@ function HeaderUnreadBadge({ count, className }: { count: number; className?: st
   )
 }
 
+function HeaderUserActionsSkeleton({ messageEnabled }: { messageEnabled: boolean }) {
+  return (
+    <>
+      <div className="flex items-center gap-1 sm:hidden" aria-busy="true" aria-label="正在加载用户信息">
+        <Skeleton className="size-8 rounded-md" />
+        {messageEnabled ? <Skeleton className="size-8 rounded-md" /> : null}
+        <Skeleton className="size-8 rounded-md" />
+      </div>
+
+      <div className="hidden items-center gap-1.5 sm:flex" aria-busy="true" aria-label="正在加载用户信息">
+        <Skeleton className="size-8 rounded-md" />
+        {messageEnabled ? <Skeleton className="h-8 w-12 rounded-md" /> : null}
+        <Skeleton className="size-8 rounded-full" />
+      </div>
+    </>
+  )
+}
+
 function UserMenuContent({
   user,
   showIdentity,
@@ -76,7 +97,8 @@ function UserMenuContent({
   onLogout: () => Promise<void>
   className?: string
 }) {
-  const userDisplayName = user.nickname ?? user.username
+  const userDisplayName = user.displayName ?? user.nickname ?? user.username
+  const publicUidLabel = getPublicUidLabel(user)
   const resolveSettingsHref = buildSettingsHref ?? ((tab?: UserMenuSettingsTab) => (tab ? `/settings?tab=${tab}` : "/settings"))
 
   return (
@@ -87,7 +109,7 @@ function UserMenuContent({
             <DropdownMenuLabel className="px-2 py-1.5">
               <div className="flex flex-col gap-0.5">
                 <span className="truncate">{userDisplayName}</span>
-                <span className="truncate">UID:{user.id} @{user.username}</span>
+                <span className="truncate">UID:{publicUidLabel} @{user.username}</span>
               </div>
             </DropdownMenuLabel>
           </DropdownMenuGroup>
@@ -184,9 +206,7 @@ export function HeaderUserActions({ user: userOverride, messageEnabled = true }:
   }
 
   if (!user && loading) {
-    return (
-      <div className="size-8 rounded-md bg-muted/60" aria-hidden="true" />
-    )
+    return <HeaderUserActionsSkeleton messageEnabled={messageEnabled} />
   }
 
   if (!user) {
@@ -209,17 +229,12 @@ export function HeaderUserActions({ user: userOverride, messageEnabled = true }:
   const vipActive = isVipActive(user)
   const vipLevel = getVipLevel(user)
   const canAccessAdmin = Boolean(user.canAccessAdmin)
-  const userDisplayName = user.nickname ?? user.username
+  const userDisplayName = user.displayName ?? user.nickname ?? user.username
 
   return (
     <>
       <div className="flex items-center gap-1 sm:hidden">
-        <Link href="/notifications" className="relative">
-          <Button variant="ghost" size="icon" className="size-8 rounded-md">
-            <Bell className={unreadNotificationCount > 0 ? "h-4 w-4 text-rose-600 dark:text-rose-300" : "h-4 w-4"} />
-          </Button>
-          <HeaderUnreadBadge count={unreadNotificationCount} className="right-0.5 top-0.5" />
-        </Link>
+        <HeaderNotificationsPopover unreadCount={unreadNotificationCount} badgeClassName="right-0.5 top-0.5" />
 
         {messageEnabled ? (
           <Link href="/messages" className="relative">
@@ -248,12 +263,7 @@ export function HeaderUserActions({ user: userOverride, messageEnabled = true }:
       </div>
 
       <div className="hidden items-center gap-1.5 sm:flex">
-        <Link href="/notifications" className="relative">
-          <Button variant="ghost" size="icon" className="size-8 rounded-md">
-            <Bell className={unreadNotificationCount > 0 ? "h-4 w-4 text-rose-600 dark:text-rose-300" : "h-4 w-4"} />
-          </Button>
-          <HeaderUnreadBadge count={unreadNotificationCount} className="right-0.5 top-0.5" />
-        </Link>
+        <HeaderNotificationsPopover unreadCount={unreadNotificationCount} badgeClassName="right-0.5 top-0.5" />
 
         {messageEnabled ? (
           <Link href="/messages" className="relative">

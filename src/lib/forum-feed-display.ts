@@ -13,6 +13,9 @@ export interface FeedDisplayItem {
   title: string
   type: ForumFeedItem["type"]
   typeLabel: string
+  status: string
+  statusLabel: string
+  reviewNote?: string | null
   pinScope?: string | null
   pinLabel?: string | null
   hasRedPacket: boolean
@@ -26,6 +29,7 @@ export interface FeedDisplayItem {
   boardIcon: string
   authorName: string
   authorUsername: string
+  authorPublicUid?: string | null
   authorAvatarPath: string | null
   authorStatus?: ForumFeedItem["authorStatus"]
   authorIsVip: boolean
@@ -56,8 +60,42 @@ export interface FeedDisplayItem {
 type FeedDisplaySettings = Pick<
   Awaited<ReturnType<typeof getSiteSettings>>,
   "heatViewWeight" | "heatCommentWeight" | "heatLikeWeight" | "heatTipCountWeight" | "heatTipPointsWeight" | "heatStageThresholds" | "heatStageColors"
-  | "markdownEmojiMap"
+  | "markdownEmojiMap" | "postLinkDisplayMode"
 >
+
+function resolveGalleryCoverImage(coverImage: string | null | undefined, previewMedia: PostListPreviewMedia | null) {
+  const normalizedCoverImage = coverImage?.trim()
+  if (normalizedCoverImage) {
+    return normalizedCoverImage
+  }
+
+  return previewMedia?.type === "image" ? previewMedia.src : null
+}
+
+function shouldUseActivityTimeForFeedSort(sort: FeedSort) {
+  return sort === "latest" || sort === "following" || sort === "featured"
+}
+
+export function resolveFeedPrimaryTime(item: ForumFeedItem, currentSort: FeedSort) {
+  if (currentSort === "new") {
+    return {
+      label: item.publishedAt,
+      raw: item.publishedAtRaw,
+    }
+  }
+
+  if (shouldUseActivityTimeForFeedSort(currentSort)) {
+    return {
+      label: item.activityAt,
+      raw: item.activityAtRaw,
+    }
+  }
+
+  return {
+    label: item.lastRepliedAt,
+    raw: item.lastRepliedAtRaw,
+  }
+}
 
 export function getFeedPinLabel(pinScope?: string | null) {
   if (pinScope === "GLOBAL") {
@@ -83,11 +121,13 @@ export function mapForumFeedItemsToDisplayItems(
     const authorIsVip = isVipActive({ vipLevel: item.authorVipLevel, vipExpiresAt: item.authorVipExpiresAt })
 
     const contentMarkdown = typeof item.contentMarkdown === "string" ? item.contentMarkdown : ""
+    const primaryTime = resolveFeedPrimaryTime(item, currentSort)
     const previewMedia = resolvePostListPreviewMedia(contentMarkdown, item.coverImage)
     const previewContent = buildPostListPreviewContent({
       contentMarkdown,
       previewMedia,
       markdownEmojiMap: settings.markdownEmojiMap,
+      postLinkDisplayMode: settings.postLinkDisplayMode,
     })
 
     return {
@@ -96,6 +136,9 @@ export function mapForumFeedItemsToDisplayItems(
       title: item.title,
       type: item.type,
       typeLabel: item.typeLabel,
+      status: item.status,
+      statusLabel: item.statusLabel,
+      reviewNote: item.reviewNote ?? null,
       pinScope: item.pinScope,
       pinLabel: getFeedPinLabel(item.pinScope),
       hasRedPacket: item.hasRedPacket,
@@ -109,13 +152,14 @@ export function mapForumFeedItemsToDisplayItems(
       boardIcon: item.boardIcon,
       authorName: item.authorName,
       authorUsername: item.authorUsername,
+      authorPublicUid: item.authorPublicUid,
       authorAvatarPath: item.authorAvatarPath,
       authorStatus: item.authorStatus,
       authorIsVip,
       authorVipLevel: item.authorVipLevel,
       authorNameClassName: getVipNameClass(authorIsVip, item.authorVipLevel, { emphasize: true }),
-      metaPrimary: currentSort === "new" ? item.publishedAt : item.lastRepliedAt,
-      metaPrimaryRaw: currentSort === "new" ? item.publishedAtRaw : item.lastRepliedAtRaw,
+      metaPrimary: primaryTime.label,
+      metaPrimaryRaw: primaryTime.raw,
       metaSecondary: (currentSort === "latest" || currentSort === "new" || currentSort === "hot" || currentSort === "following") && item.latestReplyAuthorName
         ? `最新回复 ${item.latestReplyAuthorName}`
         : null,
@@ -128,7 +172,7 @@ export function mapForumFeedItemsToDisplayItems(
       tipTotalPoints: item.tipTotalPoints,
       viewCount: item.viewCount,
       commentAccentColor: commentHeat.color,
-      coverImage: item.coverImage,
+      coverImage: resolveGalleryCoverImage(item.coverImage, previewMedia),
       previewMedia,
       excerpt: item.summary,
       contentMarkdown,

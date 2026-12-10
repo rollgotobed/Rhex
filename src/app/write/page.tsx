@@ -10,7 +10,10 @@ import { buildUserLevelThresholdOptions, buildVipLevelThresholdOptions } from "@
 import { getCurrentUser } from "@/lib/auth"
 import { buildLoginHrefWithRedirect } from "@/lib/auth-redirect"
 import { getBoards, type SiteBoardItem } from "@/lib/boards"
+import { resolveBoardPostEditWindowMinutes, resolveBoardSettings } from "@/lib/board-settings"
 import { getLevelDefinitions } from "@/lib/level-system"
+import { canAdminActorManageBoardWithPermission } from "@/lib/admin-scope-permissions"
+import { resolveAdminActorFromSessionUser } from "@/lib/moderator-permissions"
 import { getAutoCategorizeConfig } from "@/lib/ai/capabilities/auto-categorize-config"
 import { parsePostContentDocument } from "@/lib/post-content"
 import { replacePostCardEmbedTokensWithUrls } from "@/lib/post-card-embed"
@@ -18,6 +21,7 @@ import { parsePostRewardPoolConfigFromContent } from "@/lib/post-red-packets"
 import { getEditablePostBySlug } from "@/lib/posts"
 import { normalizeLotteryRedemptionCodes } from "@/lib/lottery-prizes"
 import { DEFAULT_ALLOWED_POST_TYPES } from "@/lib/post-types"
+import { isPostStillEditable, formatPostEditWindowLabel } from "@/lib/post-edit-window"
 import { readSearchParam } from "@/lib/search-params"
 import { getSiteSettings } from "@/lib/site-settings"
 import { getZones, type SiteZoneItem } from "@/lib/zones"
@@ -49,10 +53,6 @@ function mapBoardOption(board: SiteBoardItem): BoardOptionItem {
     minPostLevel: board.minPostLevel ?? 0,
     minPostVipLevel: board.minPostVipLevel ?? 0,
   }
-}
-
-function isPostStillEditable(createdAt: Date | string, editableMinutes: number) {
-  return new Date(createdAt).getTime() + Math.max(0, editableMinutes) * 60 * 1000 > Date.now()
 }
 
 export async function generateMetadata(props: PageProps<"/write">): Promise<Metadata> {
@@ -103,10 +103,10 @@ export default async function WritePage(props: PageProps<"/write">) {
     return (
       <div className="min-h-screen ">
         <SiteHeader />
-        <main className="mx-auto max-w-[720px] px-4 py-10 lg:px-6">
+        <main className="mx-auto max-w-[1200px] px-1 py-10">
           <AddonSlotRenderer slot="write.page.before" />
           <AddonSurfaceRenderer surface="write.page" props={{ mode, settings, user: null }}>
-            <Card>
+            <Card className="mx-auto max-w-[720px]">
               <CardHeader>
                 <AddonSlotRenderer slot="write.header.before" />
                 <AddonSurfaceRenderer surface="write.header" props={{ mode, settings, user: null }}>
@@ -139,9 +139,25 @@ export default async function WritePage(props: PageProps<"/write">) {
   const replyUnlockBlock = contentDocument?.blocks.find((block) => block.type === "REPLY_UNLOCK")
   const purchaseUnlockBlock = contentDocument?.blocks.find((block) => block.type === "PURCHASE_UNLOCK")
 
-  const isAdmin = user.role === "ADMIN"
-  const canEditThisPost = Boolean(editingPost && (editingPost.authorId === user.id || isAdmin))
-  const isStillEditable = Boolean(editingPost && isPostStillEditable(editingPost.createdAt, settings.postEditableMinutes)) || isAdmin
+  const adminActor = editingPost && (user.role === "ADMIN" || user.role === "MODERATOR")
+    ? await resolveAdminActorFromSessionUser(user)
+    : null
+  const canManageEditingPost = Boolean(
+    editingPost
+    && adminActor
+    && await canAdminActorManageBoardWithPermission(
+      adminActor,
+      "admin.content.manage",
+      editingPost.boardId,
+      editingPost.board.zoneId,
+    ),
+  )
+  const editingPostBoardSettings = editingPost ? resolveBoardSettings(editingPost.board.zone, editingPost.board) : null
+  const editingPostEditWindowMinutes = editingPostBoardSettings
+    ? resolveBoardPostEditWindowMinutes(editingPostBoardSettings, settings.postEditableMinutes, user)
+    : settings.postEditableMinutes
+  const canEditThisPost = Boolean(editingPost && (editingPost.authorId === user.id || canManageEditingPost))
+  const isStillEditable = Boolean(editingPost && isPostStillEditable(editingPost.createdAt, editingPostEditWindowMinutes)) || canManageEditingPost
   const addonFormSlots = {
     addonFormBefore: <AddonSlotRenderer slot="post.create.form.before" />,
     addonFormAfter: <AddonSlotRenderer slot="post.create.form.after" />,
@@ -154,11 +170,14 @@ export default async function WritePage(props: PageProps<"/write">) {
     addonSubmitBefore: <AddonSlotRenderer slot="post.create.submit.before" />,
     addonSubmitAfter: <AddonSlotRenderer slot="post.create.submit.after" />,
   }
+  const restorePostCardUrls = (content: string) => replacePostCardEmbedTokensWithUrls(content, {
+    postLinkDisplayMode: settings.postLinkDisplayMode,
+  })
 
   return (
     <div className="min-h-screen ">
       <SiteHeader />
-      <main className="mx-auto max-w-[900px] px-4 py-6 lg:px-6">
+      <main className="mx-auto max-w-[1200px] px-1 py-6">
         <AddonSlotRenderer slot="write.page.before" />
         <AddonSurfaceRenderer surface="write.page" props={{ mode, preferredBoardSlug, settings, user }}>
           <Card className="min-[1220px]:overflow-visible">
@@ -176,7 +195,7 @@ export default async function WritePage(props: PageProps<"/write">) {
                 ) : !canEditThisPost ? (
                   <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">你无权编辑这篇帖子。</div>
                 ) : !isStillEditable ? (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">该帖子已超过 {settings.postEditableMinutes} 分钟编辑窗口，请回到详情页使用附言追加功能。</div>
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">该帖子已超过可编辑窗口（{formatPostEditWindowLabel(editingPostEditWindowMinutes)}），请回到详情页使用附言追加功能。</div>
                 ) : (
                   <CreatePostForm
                     boardOptions={boardOptions}
@@ -212,14 +231,14 @@ export default async function WritePage(props: PageProps<"/write">) {
                     postLinkDisplayMode={settings.postLinkDisplayMode}
                     initialValues={{
                     title: editingPost.title,
-                    content: replacePostCardEmbedTokensWithUrls(publicBlock?.text ?? editingPost.content),
+                    content: restorePostCardUrls(publicBlock?.text ?? editingPost.content),
                     isAnonymous: editingPost.isAnonymous,
                     coverPath: editingPost.coverPath,
                     commentsVisibleToAuthorOnly: editingPost.commentsVisibleToAuthorOnly,
-                    loginUnlockContent: replacePostCardEmbedTokensWithUrls(loginUnlockBlock?.text ?? ""),
-                    replyUnlockContent: replacePostCardEmbedTokensWithUrls(replyUnlockBlock?.text ?? ""),
+                    loginUnlockContent: restorePostCardUrls(loginUnlockBlock?.text ?? ""),
+                    replyUnlockContent: restorePostCardUrls(replyUnlockBlock?.text ?? ""),
                     replyThreshold: replyUnlockBlock?.replyThreshold ?? 1,
-                    purchaseUnlockContent: replacePostCardEmbedTokensWithUrls(purchaseUnlockBlock?.text ?? ""),
+                    purchaseUnlockContent: restorePostCardUrls(purchaseUnlockBlock?.text ?? ""),
                     purchasePrice: purchaseUnlockBlock?.price ?? null,
                     minViewLevel: editingPost.minViewLevel,
                     minViewVipLevel: editingPost.minViewVipLevel,

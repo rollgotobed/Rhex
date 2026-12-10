@@ -1,6 +1,7 @@
 import "server-only"
 
 import { unstable_cache } from "next/cache"
+import { cache } from "react"
 
 import { listActiveGiftDefinitions } from "@/db/post-gift-queries"
 import { createSiteSettingsRecord, findSensitiveWordsPage, findSiteSettingsRecord, getSensitiveWordStats } from "@/db/site-settings-queries"
@@ -21,9 +22,11 @@ import { parseMarkdownEmojiMapJson } from "@/lib/markdown-emoji"
 import { normalizeCommentLoadMode } from "@/lib/comment-load-mode"
 import { normalizePostListLoadMode } from "@/lib/post-list-load-mode"
 import { normalizePostListDisplayMode } from "@/lib/post-list-display"
-import { resolveAnonymousPostSettings, resolveAttachmentFeatureSettings, resolveAuthProviderSettings, resolveAvatarChangePointCostSettings, resolveBoardApplicationSettings, resolveBoardTreasurySettings, resolveCheckInMakeUpPriceSettings, resolveCheckInRewardSettings, resolveCheckInStreakSettings, resolveCommentAccessSettings, resolveEmailBusinessSwitchSettings, resolveFooterCopyrightSettings, resolveHomeFeedPostListLoadSettings, resolveHomeHotFeedSettings, resolveHomeSidebarAnnouncementSettings, resolveImageWatermarkSettings, resolveInteractionGateSettings, resolveIntroductionChangePointCostSettings, resolveInviteCodePurchasePriceSettings, resolveLeftSidebarDisplaySettings, resolveLeftSidebarHomeSettings, resolveMarkdownImageUploadSettings, resolveMentionRecommendationSettings, resolveMessageMediaSettings, resolveNicknameChangePointCostSettings, resolvePostContentLengthSettings, resolvePostJackpotSettings, resolvePostPageSizeSettings, resolvePostRedPacketSettings, resolvePostSlugGenerationSettings, resolveRegisterEmailWhitelistSettings, resolveRegisterInviteCodeHelpSettings, resolveRegisterNicknameLengthSettings, resolveRegisterPasswordPolicySettings, resolveRegistrationEmailTemplateSettings, resolveRegistrationRewardSettings, resolveSiteBrandingSettings, resolveSiteChatSettings, resolveSiteSecuritySettings, resolveSmsProviderSettings, resolveThemeCustomizationSettingsFromAppState, resolveUploadObjectStorageSettings, resolveUserProfileDisplaySettings, resolveUsernameSensitiveWordSettings, resolveVipLevelIconSettings, resolveVipNameColorSettings } from "@/lib/site-settings-app-state"
+import { resolveAnonymousPostSettings, resolveAttachmentFeatureSettings, resolveAuthProviderSettings, resolveAvatarChangePointCostSettings, resolveBoardApplicationSettings, resolveBoardTreasurySettings, resolveCheckInMakeUpPriceSettings, resolveCheckInRewardSettings, resolveCheckInStreakSettings, resolveCommentAccessSettings, resolveEmailBusinessSwitchSettings, resolveFooterCopyrightSettings, resolveForumAccessSettings, resolveHomeFeedPostListLoadSettings, resolveHomeHotFeedSettings, resolveHomeSidebarAnnouncementSettings, resolveImageWatermarkSettings, resolveInteractionGateSettings, resolveIntroductionChangePointCostSettings, resolveInviteCodePurchasePriceSettings, resolveLeftSidebarDisplaySettings, resolveLeftSidebarHomeSettings, resolveLeftSidebarNavigationSettings, resolveMarkdownImageUploadSettings, resolveMentionRecommendationSettings, resolveMessageMediaSettings, resolveNicknameChangePointCostSettings, resolvePostContentLengthSettings, resolvePostJackpotSettings, resolvePostPageSizeSettings, resolvePostRedPacketSettings, resolvePostSlugGenerationSettings, resolveRegisterEmailWhitelistSettings, resolveRegisterInviteCodeHelpSettings, resolveRegisterNicknameLengthSettings, resolveRegisterPasswordPolicySettings, resolveRegistrationEmailTemplateSettings, resolveRegistrationRewardSettings, resolveSiteBrandingSettings, resolveSiteChatSettings, resolveSiteSecuritySettings, resolveSmsProviderSettings, resolveThemeCustomizationSettingsFromAppState, resolveUploadObjectStorageSettings, resolveUserProfileDisplaySettings, resolveUsernameSensitiveWordSettings, resolveVipLevelIconSettings, resolveVipNameColorSettings } from "@/lib/site-settings-app-state"
 import { resolveAuthPageShowcaseSettings } from "@/lib/site-settings-app-state"
 import { resolveAuthProviderSensitiveConfig, resolveCaptchaSensitiveConfig, resolveSmsSensitiveConfig, resolveUploadStorageSensitiveConfig } from "@/lib/site-settings-sensitive-state"
+import { ensureAdminActorPermission } from "@/lib/admin-scope-permissions"
+import { requireSiteAdminActor } from "@/lib/moderator-permissions"
 import { resolveSiteSearchSettings } from "@/lib/site-search-settings"
 import { normalizePositiveInteger } from "@/lib/shared/normalizers"
 import type { SiteSettingsRecordData } from "@/lib/site-settings.record"
@@ -31,9 +34,11 @@ import { resolveTaskDrivenCheckInRewardRanges } from "@/lib/task-check-in-displa
 import { type SiteTippingGiftItem } from "@/lib/tipping-gifts"
 import { normalizeUploadProvider } from "@/lib/upload-provider"
 import { DEFAULT_GOD_COMMENT_AUTO_LIKE_THRESHOLD } from "@/lib/god-comment-settings"
+import { normalizePostEditableMinutes } from "@/lib/post-edit-window"
 import type { ServerSiteSettingsData, SiteSettingsData } from "@/lib/site-settings.types"
 import { normalizeHeaderAppIconName, parseSiteHeaderAppLinks, resolveTopHeaderAppLinks } from "./site-header-app-links"
 import { DEFAULT_MESSAGE_PROMPT_AUDIO_PATH } from "@/lib/message-prompt-audio"
+import { resolveEditorToolbarSettings } from "@/lib/editor-toolbar-settings"
 
 export type { FooterLinkItem } from "@/lib/shared/config-parsers"
 
@@ -43,10 +48,12 @@ export type { VipNameColors } from "@/lib/vip-name-colors"
 export type { InteractionGateAction, InteractionGateCondition, InteractionGateRule, InteractionGateSettings } from "@/lib/site-settings-app-state"
 export type { MentionRecommendationSettings } from "@/lib/site-settings-app-state"
 export type { LeftSidebarDisplayMode } from "@/lib/site-settings-app-state"
+export type { LeftSidebarNavigationMode } from "@/lib/site-settings-app-state"
 export type { LeftSidebarHomeSettings } from "@/lib/site-settings-app-state"
 export type { PostSlugGenerationMode } from "@/lib/site-settings-app-state"
 export type { RegistrationEmailTemplateSettings } from "@/lib/site-settings-app-state"
 export type { PostLinkDisplayMode, ServerSiteSettingsData, SiteSettingsData } from "@/lib/site-settings.types"
+export type { EditorToolbarItemKey, EditorToolbarSettings } from "@/lib/editor-toolbar-settings"
 
 function filterMessageNavigationLinks<T extends { href: string }>(links: T[], messageEnabled: boolean): T[] {
   if (messageEnabled) {
@@ -104,6 +111,24 @@ function normalizeLegacyServerSiteSettings(data: ServerSiteSettingsData): Server
     passwordChangeRequireEmailVerification: typeof data.passwordChangeRequireEmailVerification === "boolean"
       ? data.passwordChangeRequireEmailVerification
       : defaults.passwordChangeRequireEmailVerification,
+    oauthServerEnabled: typeof data.oauthServerEnabled === "boolean"
+      ? data.oauthServerEnabled
+      : defaults.oauthServerEnabled,
+    oauthClientApplicationEnabled: typeof data.oauthClientApplicationEnabled === "boolean"
+      ? data.oauthClientApplicationEnabled
+      : defaults.oauthClientApplicationEnabled,
+    paymentApplicationEnabled: typeof data.paymentApplicationEnabled === "boolean"
+      ? data.paymentApplicationEnabled
+      : defaults.paymentApplicationEnabled,
+    paymentPlatformFeePercent: typeof data.paymentPlatformFeePercent === "number" && Number.isFinite(data.paymentPlatformFeePercent)
+      ? Math.min(100, Math.max(0, Math.floor(data.paymentPlatformFeePercent)))
+      : defaults.paymentPlatformFeePercent,
+    oauthAccessTokenTtlMinutes: typeof data.oauthAccessTokenTtlMinutes === "number" && Number.isFinite(data.oauthAccessTokenTtlMinutes)
+      ? Math.min(1440, Math.max(5, Math.floor(data.oauthAccessTokenTtlMinutes)))
+      : defaults.oauthAccessTokenTtlMinutes,
+    oauthRefreshTokenTtlDays: typeof data.oauthRefreshTokenTtlDays === "number" && Number.isFinite(data.oauthRefreshTokenTtlDays)
+      ? Math.min(365, Math.max(1, Math.floor(data.oauthRefreshTokenTtlDays)))
+      : defaults.oauthRefreshTokenTtlDays,
     registerPasswordMinLength: typeof data.registerPasswordMinLength === "number" && Number.isFinite(data.registerPasswordMinLength)
       ? data.registerPasswordMinLength
       : defaults.registerPasswordMinLength,
@@ -119,10 +144,16 @@ function normalizeLegacyServerSiteSettings(data: ServerSiteSettingsData): Server
     redeemCodeHelpUrl: typeof data.redeemCodeHelpUrl === "string"
       ? data.redeemCodeHelpUrl
       : defaults.redeemCodeHelpUrl,
+    forumRequireLoginToBrowse: typeof data.forumRequireLoginToBrowse === "boolean"
+      ? data.forumRequireLoginToBrowse
+      : defaults.forumRequireLoginToBrowse,
     checkInMakeUpOldestDayLimit: typeof data.checkInMakeUpOldestDayLimit === "number" && Number.isFinite(data.checkInMakeUpOldestDayLimit)
       ? Math.max(0, Math.floor(data.checkInMakeUpOldestDayLimit))
       : defaults.checkInMakeUpOldestDayLimit,
     commentLoadMode: normalizeCommentLoadMode(data.commentLoadMode, defaults.commentLoadMode),
+    leftSidebarNavigationMode: data.leftSidebarNavigationMode === "TREE"
+      ? "TREE"
+      : defaults.leftSidebarNavigationMode,
     godCommentAutoLikeThreshold: typeof data.godCommentAutoLikeThreshold === "number" && Number.isFinite(data.godCommentAutoLikeThreshold)
       ? Math.max(1, Math.floor(data.godCommentAutoLikeThreshold))
       : defaults.godCommentAutoLikeThreshold,
@@ -219,6 +250,10 @@ function mapSiteSettings(record: SiteSettingsRecordData, tippingGifts: SiteTippi
     appStateJson: record.appStateJson,
     modeFallback: "DEFAULT",
   })
+  const leftSidebarNavigationSettings = resolveLeftSidebarNavigationSettings({
+    appStateJson: record.appStateJson,
+    modeFallback: "DEFAULT",
+  })
   const leftSidebarHomeSettings = resolveLeftSidebarHomeSettings({
     appStateJson: record.appStateJson,
   })
@@ -238,6 +273,7 @@ function mapSiteSettings(record: SiteSettingsRecordData, tippingGifts: SiteTippi
   const userProfileDisplaySettings = resolveUserProfileDisplaySettings({
     appStateJson: record.appStateJson,
     ipLocationEnabledFallback: false,
+    introductionEnabledFallback: true,
   })
   const themeSettings = buildThemeRuntimeSettings(resolveThemeCustomizationSettingsFromAppState({
     appStateJson: record.appStateJson,
@@ -259,6 +295,9 @@ function mapSiteSettings(record: SiteSettingsRecordData, tippingGifts: SiteTippi
   const markdownImageUploadSettings = resolveMarkdownImageUploadSettings({
     appStateJson: record.appStateJson,
     enabledFallback: true,
+  })
+  const editorToolbarSettings = resolveEditorToolbarSettings({
+    appStateJson: record.appStateJson,
   })
   const uploadObjectStorageSettings = resolveUploadObjectStorageSettings({
     appStateJson: record.appStateJson,
@@ -293,12 +332,18 @@ function mapSiteSettings(record: SiteSettingsRecordData, tippingGifts: SiteTippi
     imageUploadEnabledFallback: false,
     fileUploadEnabledFallback: false,
     promptAudioPathFallback: DEFAULT_MESSAGE_PROMPT_AUDIO_PATH,
+    realtimeEnabledFallback: true,
+    realtimeHeartbeatSecondsFallback: 15,
   })
   const commentAccessSettings = resolveCommentAccessSettings({
     appStateJson: record.appStateJson,
     guestCanViewFallback: true,
     initialVisibleRepliesFallback: 10,
     loadModeFallback: normalizeCommentLoadMode(undefined),
+  })
+  const forumAccessSettings = resolveForumAccessSettings({
+    appStateJson: record.appStateJson,
+    requireLoginToBrowseFallback: false,
   })
   const mentionRecommendationSettings = resolveMentionRecommendationSettings({
     appStateJson: record.appStateJson,
@@ -359,6 +404,7 @@ function mapSiteSettings(record: SiteSettingsRecordData, tippingGifts: SiteTippi
   const authPageShowcaseSettings = resolveAuthPageShowcaseSettings({
     appStateJson: record.appStateJson,
     enabledFallback: true,
+    textFallback: "",
   })
   const smsProviderSettings = resolveSmsProviderSettings({
     appStateJson: record.appStateJson,
@@ -415,7 +461,7 @@ function mapSiteSettings(record: SiteSettingsRecordData, tippingGifts: SiteTippi
     siteLogoPath: record.siteLogoPath,
     siteIconPath: siteBrandingSettings.iconPath || null,
     siteSeoKeywords: String(record.siteSeoKeywords || "").split(/[，,\n]+/).map((item) => item.trim()).filter(Boolean),
-    pointName: record.pointName,
+    pointName: record.pointName.trim() || "积分",
     redeemCodeHelpEnabled: redeemCodeHelpSettings.enabled,
     redeemCodeHelpTitle: redeemCodeHelpSettings.title,
     redeemCodeHelpUrl: redeemCodeHelpSettings.url,
@@ -439,7 +485,9 @@ function mapSiteSettings(record: SiteSettingsRecordData, tippingGifts: SiteTippi
     homeSidebarStatsCardEnabled: record.homeSidebarStatsCardEnabled,
     homeSidebarAnnouncementsEnabled: homeSidebarAnnouncementSettings.enabled,
     userProfileIpLocationEnabled: userProfileDisplaySettings.ipLocationEnabled,
+    userProfileIntroductionEnabled: userProfileDisplaySettings.introductionEnabled,
     leftSidebarDisplayMode: leftSidebarDisplaySettings.mode,
+    leftSidebarNavigationMode: leftSidebarNavigationSettings.mode,
     leftSidebarHome: leftSidebarHomeSettings,
     postSlugGenerationMode: postSlugGenerationSettings.mode,
     footerCopyrightText: footerCopyrightSettings.text,
@@ -483,6 +531,7 @@ function mapSiteSettings(record: SiteSettingsRecordData, tippingGifts: SiteTippi
     registerInitialPoints: registrationRewardSettings.initialPoints,
     registrationEnabled: record.registrationEnabled,
     authPageShowcaseEnabled: authPageShowcaseSettings.enabled,
+    authPageShowcaseText: authPageShowcaseSettings.text,
     registrationRequireInviteCode: record.registrationRequireInviteCode,
     registerInviteCodeEnabled: record.registerInviteCodeEnabled,
     registerInviteCodeHelpEnabled: registerInviteCodeHelpSettings.enabled,
@@ -510,10 +559,11 @@ function mapSiteSettings(record: SiteSettingsRecordData, tippingGifts: SiteTippi
     avatarChangeVip2PointCost: avatarChangePointCosts.vip2,
     avatarChangeVip3PointCost: avatarChangePointCosts.vip3,
     siteChatEnabled: siteChatSettings.enabled,
-    postEditableMinutes: normalizePositiveInteger(record.postEditableMinutes, 10),
+    postEditableMinutes: normalizePostEditableMinutes(record.postEditableMinutes, 10),
     commentEditableMinutes: normalizePositiveInteger(record.commentEditableMinutes, 5),
     godCommentAutoLikeThreshold: normalizePositiveInteger(record.godCommentAutoLikeThreshold, DEFAULT_GOD_COMMENT_AUTO_LIKE_THRESHOLD),
     guestCanViewComments: commentAccessSettings.guestCanView,
+    forumRequireLoginToBrowse: forumAccessSettings.requireLoginToBrowse,
     commentInitialVisibleReplies: commentAccessSettings.initialVisibleReplies,
     mentionRecommendations: mentionRecommendationSettings,
     anonymousPostEnabled: anonymousPostSettings.enabled,
@@ -552,6 +602,12 @@ function mapSiteSettings(record: SiteSettingsRecordData, tippingGifts: SiteTippi
     sessionIpMismatchLogoutEnabled: siteSecuritySettings.sessionIpMismatchLogoutEnabled,
     loginIpChangeEmailAlertEnabled: siteSecuritySettings.loginIpChangeEmailAlertEnabled,
     passwordChangeRequireEmailVerification: siteSecuritySettings.passwordChangeRequireEmailVerification,
+    oauthServerEnabled: siteSecuritySettings.oauthServerEnabled,
+    oauthClientApplicationEnabled: siteSecuritySettings.oauthClientApplicationEnabled,
+    paymentApplicationEnabled: siteSecuritySettings.paymentApplicationEnabled,
+    paymentPlatformFeePercent: siteSecuritySettings.paymentPlatformFeePercent,
+    oauthAccessTokenTtlMinutes: siteSecuritySettings.oauthAccessTokenTtlMinutes,
+    oauthRefreshTokenTtlDays: siteSecuritySettings.oauthRefreshTokenTtlDays,
     registerPasswordMinLength: registerPasswordPolicySettings.minLength,
     registerPasswordStrength: registerPasswordPolicySettings.strength,
     usernameSensitiveWordsEnabled: usernameSensitiveWordSettings.usernameSensitiveWordsEnabled,
@@ -574,14 +630,23 @@ function mapSiteSettings(record: SiteSettingsRecordData, tippingGifts: SiteTippi
     authGoogleEnabled: authProviderSettings.googleEnabled,
     authPasskeyEnabled: authProviderSettings.passkeyEnabled,
     smsEnabled: smsProviderSettings.enabled,
+    smsProvider: smsProviderSettings.provider,
     smsCaptchaMode: smsProviderSettings.captchaMode,
     smsAliyunEndpoint: smsProviderSettings.aliyunEndpoint,
     smsAliyunRegionId: smsProviderSettings.aliyunRegionId,
     smsAliyunSignName: smsProviderSettings.aliyunSignName,
     smsAliyunTemplateCode: smsProviderSettings.aliyunTemplateCode,
     smsAliyunCodeParamName: smsProviderSettings.aliyunCodeParamName,
+    smsTencentRegion: smsProviderSettings.tencentRegion,
+    smsTencentEndpoint: smsProviderSettings.tencentEndpoint,
+    smsTencentSmsSdkAppId: smsProviderSettings.tencentSmsSdkAppId,
+    smsTencentSignName: smsProviderSettings.tencentSignName,
+    smsTencentTemplateId: smsProviderSettings.tencentTemplateId,
+    smsTencentTemplateParamKeys: smsProviderSettings.tencentTemplateParamKeys,
     smsAliyunAccessKeyId: smsSensitiveConfig.aliyunAccessKeyId,
     smsAliyunAccessKeySecret: smsSensitiveConfig.aliyunAccessKeySecret,
+    smsTencentSecretId: smsSensitiveConfig.tencentSecretId,
+    smsTencentSecretKey: smsSensitiveConfig.tencentSecretKey,
     githubClientId: authProviderSensitiveConfig.githubClientId,
     githubClientSecret: authProviderSensitiveConfig.githubClientSecret,
     googleClientId: authProviderSensitiveConfig.googleClientId,
@@ -615,16 +680,30 @@ function mapSiteSettings(record: SiteSettingsRecordData, tippingGifts: SiteTippi
     uploadS3SecretAccessKey: uploadStorageSensitiveConfig.secretAccessKey,
     markdownImageUploadEnabled: markdownImageUploadSettings.enabled,
     imageWatermarkEnabled: imageWatermarkSettings.enabled,
+    imageWatermarkTextEnabled: imageWatermarkSettings.textEnabled,
     imageWatermarkText: imageWatermarkSettings.text,
-    imageWatermarkPosition: imageWatermarkSettings.position,
-    imageWatermarkTiled: imageWatermarkSettings.tiled,
-    imageWatermarkOpacity: imageWatermarkSettings.opacity,
-    imageWatermarkFontSize: imageWatermarkSettings.fontSize,
-    imageWatermarkFontFamily: imageWatermarkSettings.fontFamily,
-    imageWatermarkMargin: imageWatermarkSettings.margin,
-    imageWatermarkColor: imageWatermarkSettings.color,
+    imageWatermarkTextPosition: imageWatermarkSettings.textPosition,
+    imageWatermarkTextTiled: imageWatermarkSettings.textTiled,
+    imageWatermarkTextOpacity: imageWatermarkSettings.textOpacity,
+    imageWatermarkTextFontSize: imageWatermarkSettings.textFontSize,
+    imageWatermarkTextFontFamily: imageWatermarkSettings.textFontFamily,
+    imageWatermarkFontAssets: imageWatermarkSettings.fontAssets,
+    imageWatermarkTextMargin: imageWatermarkSettings.textMargin,
+    imageWatermarkTextColor: imageWatermarkSettings.textColor,
+    imageWatermarkLogoEnabled: imageWatermarkSettings.logoEnabled,
     imageWatermarkLogoPath: imageWatermarkSettings.logoPath,
+    imageWatermarkLogoPosition: imageWatermarkSettings.logoPosition,
+    imageWatermarkLogoTiled: imageWatermarkSettings.logoTiled,
+    imageWatermarkLogoOpacity: imageWatermarkSettings.logoOpacity,
+    imageWatermarkLogoMargin: imageWatermarkSettings.logoMargin,
     imageWatermarkLogoScalePercent: imageWatermarkSettings.logoScalePercent,
+    imageWatermarkPosition: imageWatermarkSettings.textPosition,
+    imageWatermarkTiled: imageWatermarkSettings.textTiled,
+    imageWatermarkOpacity: imageWatermarkSettings.textOpacity,
+    imageWatermarkFontSize: imageWatermarkSettings.textFontSize,
+    imageWatermarkFontFamily: imageWatermarkSettings.textFontFamily,
+    imageWatermarkMargin: imageWatermarkSettings.textMargin,
+    imageWatermarkColor: imageWatermarkSettings.textColor,
     attachmentUploadEnabled: attachmentFeatureSettings.uploadEnabled,
     attachmentDownloadEnabled: attachmentFeatureSettings.downloadEnabled,
     attachmentMinUploadLevel: attachmentFeatureSettings.minUploadLevel,
@@ -634,7 +713,10 @@ function mapSiteSettings(record: SiteSettingsRecordData, tippingGifts: SiteTippi
     messageImageUploadEnabled: messageMediaSettings.imageUploadEnabled,
     messageFileUploadEnabled: messageMediaSettings.fileUploadEnabled,
     messagePromptAudioPath: messageMediaSettings.promptAudioPath,
+    messageRealtimeEnabled: messageMediaSettings.realtimeEnabled,
+    messageRealtimeHeartbeatSeconds: messageMediaSettings.realtimeHeartbeatSeconds,
     markdownEmojiMap: parseMarkdownEmojiMapJson(record.markdownEmojiMapJson),
+    editorToolbar: editorToolbarSettings,
     appStateJson: record.appStateJson,
   }
 }
@@ -688,6 +770,8 @@ function toPublicSiteSettings(data: ServerSiteSettingsData): SiteSettingsData {
     uploadS3SecretAccessKey,
     smsAliyunAccessKeyId,
     smsAliyunAccessKeySecret,
+    smsTencentSecretId,
+    smsTencentSecretKey,
     smtpHost,
     smtpPort,
     smtpUser,
@@ -708,6 +792,8 @@ function toPublicSiteSettings(data: ServerSiteSettingsData): SiteSettingsData {
   void uploadS3SecretAccessKey
   void smsAliyunAccessKeyId
   void smsAliyunAccessKeySecret
+  void smsTencentSecretId
+  void smsTencentSecretKey
   void smtpHost
   void smtpPort
   void smtpUser
@@ -767,16 +853,28 @@ async function applyTaskDrivenCheckInRewardSettings(data: ServerSiteSettingsData
   }
 }
 
+const getCachedServerSiteSettings = cache(resolveServerSiteSettings)
+
+const getCachedPublicSiteSettings = cache(async (): Promise<SiteSettingsData> => {
+  return toPublicSiteSettings(await getCachedServerSiteSettings())
+})
+
 export async function getSiteSettings(): Promise<SiteSettingsData> {
-  return toPublicSiteSettings(await resolveServerSiteSettings())
+  return getCachedPublicSiteSettings()
 }
 
 /** 仅服务端内部使用（mailer、lottery 等），包含 smtp 等敏感字段，禁止序列化到客户端 */
 export async function getServerSiteSettings(): Promise<ServerSiteSettingsData> {
-  return resolveServerSiteSettings()
+  return getCachedServerSiteSettings()
 }
 
 export async function getSensitiveWordPage(options: { page?: number; pageSize?: number } = {}) {
+  await ensureAdminActorPermission(
+    await requireSiteAdminActor(),
+    "admin.operations.manage",
+    "无权限访问敏感词管理",
+  )
+
   const requestedPageSize = normalizePositiveInteger(options.pageSize, 20)
   const pageSize = [20, 50, 100].includes(requestedPageSize) ? requestedPageSize : 20
   const requestedPage = normalizePositiveInteger(options.page, 1)

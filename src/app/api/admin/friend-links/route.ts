@@ -1,7 +1,7 @@
 import { revalidatePath } from "next/cache"
 
 import { apiSuccess, createAdminRouteHandler, readJsonBody, readOptionalStringField } from "@/lib/api-route"
-import { createFriendLinkByAdmin, reviewFriendLink } from "@/lib/friend-links"
+import { createFriendLinkByAdmin, deleteFriendLinkByAdmin, revalidateFriendLinksCache, reviewFriendLink } from "@/lib/friend-links"
 
 export const POST = createAdminRouteHandler(async ({ request }) => {
   const body = await readJsonBody(request)
@@ -21,6 +21,7 @@ export const POST = createAdminRouteHandler(async ({ request }) => {
       reviewNote,
     })
 
+    revalidateFriendLinksCache()
     revalidatePath("/")
     revalidatePath("/link")
     revalidatePath("/admin")
@@ -28,6 +29,17 @@ export const POST = createAdminRouteHandler(async ({ request }) => {
   }
 
   const id = readOptionalStringField(body, "id")
+  if (action === "delete") {
+    await deleteFriendLinkByAdmin(id)
+
+    revalidateFriendLinksCache()
+    revalidatePath("/")
+    revalidatePath("/link")
+    revalidatePath("/admin")
+
+    return apiSuccess(undefined, "友情链接已删除")
+  }
+
   const reviewAction = action as "approve" | "reject" | "disable" | "update"
 
   await reviewFriendLink({
@@ -40,6 +52,7 @@ export const POST = createAdminRouteHandler(async ({ request }) => {
     logoPath,
   })
 
+  revalidateFriendLinksCache()
   revalidatePath("/")
   revalidatePath("/link")
   revalidatePath("/admin")
@@ -49,4 +62,5 @@ export const POST = createAdminRouteHandler(async ({ request }) => {
   errorMessage: "操作失败",
   logPrefix: "[api/admin/friend-links:POST] unexpected error",
   unauthorizedMessage: "无权操作",
+  permission: "admin.operations.manage",
 })

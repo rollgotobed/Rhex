@@ -1,4 +1,5 @@
 import type { BadgeEligibilitySnapshot } from "@/lib/badges"
+import { formatCompactNumber, formatCompactPointValue } from "@/lib/formatters"
 import type { SiteUserProfile } from "@/lib/users"
 
 export interface UserProfileRadarDimension {
@@ -41,7 +42,7 @@ function combineScore(items: Array<{ normalized: number; weight: number }>) {
 }
 
 function formatShortCount(value: number) {
-  return new Intl.NumberFormat("zh-CN").format(Math.max(0, Math.trunc(value)))
+  return formatCompactNumber(Math.max(0, Math.trunc(value)))
 }
 
 function getRegisterDays(createdAt: string) {
@@ -82,7 +83,7 @@ export function buildUserProfileRadarData(params: {
         { normalized: normalizeLinear(vipLevel, 3), weight: 0.2 },
       ]),
       displayScore: 0,
-      detail: `积分 ${formatShortCount(points)} · VIP ${vipLevel}`,
+      detail: `积分 ${formatCompactPointValue(points)} · VIP ${vipLevel}`,
     },
     {
       key: "experience",

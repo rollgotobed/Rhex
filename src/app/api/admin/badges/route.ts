@@ -7,6 +7,7 @@ import { getRequestIp, writeAdminLog } from "@/lib/admin"
 import { isBadgeRuleTypeValue, type BadgeRuleTypeValue } from "@/lib/badge-rule-definitions"
 import { prisma } from "@/db/client"
 import { findBadgeEffectRulesByBadgeIds } from "@/db/badge-queries"
+import { revalidateBadgeDefinitionMutation } from "@/lib/badge-cache-revalidation"
 import {
   isFunctionalPointEffectTargetType,
   isPointEffectScopeCompatibleWithTargetType,
@@ -86,11 +87,15 @@ function parseRules(input: unknown) {
       apiError(400, `${itemLabel}的运算符无效`)
     }
 
+    if (ruleType === BadgeRuleType.VERIFICATION_TYPE && operator !== BadgeRuleOperator.EQ) {
+      apiError(400, `${itemLabel}只能使用“拥有”运算符`)
+    }
+
     if (!value) {
       apiError(400, `${itemLabel}的目标值不能为空`)
     }
 
-    if (operator === BadgeRuleOperator.BETWEEN && !extraValue) {
+    if (operator === BadgeRuleOperator.BETWEEN && ruleType !== BadgeRuleType.VERIFICATION_TYPE && !extraValue) {
       apiError(400, `${itemLabel}使用区间运算时必须填写额外值`)
     }
 
@@ -108,6 +113,44 @@ function parseRules(input: unknown) {
     extraValue: string | null
     sortOrder: number
   }>
+}
+
+async function normalizeRulesForStorage(rules: ReturnType<typeof parseRules>) {
+  const verificationTypeIds = Array.from(new Set(
+    rules
+      .filter((rule) => rule.ruleType === BadgeRuleType.VERIFICATION_TYPE)
+      .map((rule) => rule.value),
+  ))
+
+  if (verificationTypeIds.length === 0) {
+    return rules
+  }
+
+  const verificationTypes = await prisma.verificationType.findMany({
+    where: { id: { in: verificationTypeIds } },
+    select: {
+      id: true,
+      name: true,
+    },
+  })
+  const verificationTypeMap = new Map(verificationTypes.map((item) => [item.id, item.name]))
+  const missingVerificationTypeId = verificationTypeIds.find((id) => !verificationTypeMap.has(id))
+
+  if (missingVerificationTypeId) {
+    apiError(400, "指定认证不存在")
+  }
+
+  return rules.map((rule) => {
+    if (rule.ruleType !== BadgeRuleType.VERIFICATION_TYPE) {
+      return rule
+    }
+
+    return {
+      ...rule,
+      operator: BadgeRuleOperator.EQ,
+      extraValue: verificationTypeMap.get(rule.value) ?? null,
+    }
+  })
 }
 
 function parseOptionalMinute(value: unknown, fieldLabel: string, itemLabel: string) {
@@ -341,6 +384,7 @@ export const GET = createAdminRouteHandler(async () => {
   errorMessage: "读取勋章列表失败",
   logPrefix: "[api/admin/badges:GET] unexpected error",
   unauthorizedMessage: "无权执行后台操作",
+  permission: "admin.users.grantBadges",
 })
 
 export const POST = createAdminRouteHandler(async ({ request, adminUser }) => {
@@ -348,7 +392,7 @@ export const POST = createAdminRouteHandler(async ({ request, adminUser }) => {
   const body = await readJsonBody(request)
   const name = requireStringField(body, "name", "勋章名称和标识不能为空")
   const code = requireStringField(body, "code", "勋章名称和标识不能为空")
-  const rules = parseRules(body.rules)
+  const rules = await normalizeRulesForStorage(parseRules(body.rules))
   const effects = parseEffects(body.effects)
 
   const badge = await prisma.$transaction(async (tx) => {
@@ -380,11 +424,13 @@ export const POST = createAdminRouteHandler(async ({ request, adminUser }) => {
   })
 
   await writeAdminLog(adminUser.id, "badge.create", "BADGE", badge.id, `创建勋章 ${name}`, requestIp)
+  revalidateBadgeDefinitionMutation()
   return apiSuccess({ id: badge.id }, "勋章已创建")
 }, {
   errorMessage: "创建勋章失败",
   logPrefix: "[api/admin/badges:POST] unexpected error",
   unauthorizedMessage: "无权执行后台操作",
+  permission: "admin.users.grantBadges",
 })
 
 export const PUT = createAdminRouteHandler(async ({ request, adminUser }) => {
@@ -393,7 +439,7 @@ export const PUT = createAdminRouteHandler(async ({ request, adminUser }) => {
   const id = requireStringField(body, "id", "缺少必要参数")
   const name = requireStringField(body, "name", "缺少必要参数")
   const code = requireStringField(body, "code", "缺少必要参数")
-  const rules = parseRules(body.rules)
+  const rules = await normalizeRulesForStorage(parseRules(body.rules))
   const effects = parseEffects(body.effects)
 
   await prisma.$transaction(async (tx) => {
@@ -434,11 +480,13 @@ export const PUT = createAdminRouteHandler(async ({ request, adminUser }) => {
   })
 
   await writeAdminLog(adminUser.id, "badge.update", "BADGE", id, `更新勋章 ${name}`, requestIp)
+  revalidateBadgeDefinitionMutation()
   return apiSuccess(undefined, "勋章已更新")
 }, {
   errorMessage: "更新勋章失败",
   logPrefix: "[api/admin/badges:PUT] unexpected error",
   unauthorizedMessage: "无权执行后台操作",
+  permission: "admin.users.grantBadges",
 })
 
 export const DELETE = createAdminRouteHandler(async ({ request, adminUser }) => {
@@ -453,9 +501,11 @@ export const DELETE = createAdminRouteHandler(async ({ request, adminUser }) => 
 
   await prisma.badge.delete({ where: { id } })
   await writeAdminLog(adminUser.id, "badge.delete", "BADGE", id, "删除勋章", requestIp)
+  revalidateBadgeDefinitionMutation()
   return apiSuccess(undefined, "勋章已删除")
 }, {
   errorMessage: "删除勋章失败",
   logPrefix: "[api/admin/badges:DELETE] unexpected error",
   unauthorizedMessage: "无权执行后台操作",
+  permission: "admin.users.grantBadges",
 })

@@ -1,9 +1,11 @@
+import { isImageSource, isSvgMarkup } from "@/lib/icon-source"
 import { normalizePostListLoadMode } from "@/lib/post-list-load-mode"
 import type { PostListLoadMode } from "@/lib/post-list-load-mode"
 import { resolveThemeCustomizationSettings } from "@/lib/theme"
 import {
   isRecord,
   normalizeLeftSidebarDisplayMode,
+  normalizeLeftSidebarNavigationMode,
   normalizeNonNegativeInteger,
   normalizePostSlugGenerationMode,
   readSiteSettingsState,
@@ -17,6 +19,8 @@ import type {
   LeftSidebarDisplayMode,
   LeftSidebarDisplaySettings,
   LeftSidebarHomeSettings,
+  LeftSidebarNavigationMode,
+  LeftSidebarNavigationSettings,
   PostPageSizeSettings,
   PostSlugGenerationMode,
   PostSlugGenerationSettings,
@@ -24,6 +28,30 @@ import type {
   SiteThemeCustomizationSettings,
   UserProfileDisplaySettings,
 } from "@/lib/site-settings-app-state.types"
+
+const SIDEBAR_HOME_ICON_TEXT_MAX_LENGTH = 24
+const SIDEBAR_HOME_ICON_SOURCE_MAX_LENGTH = 20000
+
+function normalizeSidebarHomeIcon(value: unknown, fallback: string) {
+  if (typeof value !== "string") {
+    return fallback
+  }
+
+  const normalized = value.trim()
+  if (!normalized) {
+    return fallback
+  }
+
+  if (isSvgMarkup(normalized) || isImageSource(normalized)) {
+    return normalized.length <= SIDEBAR_HOME_ICON_SOURCE_MAX_LENGTH ? normalized : fallback
+  }
+
+  if (normalized.startsWith("<") || normalized.includes("<svg")) {
+    return fallback
+  }
+
+  return normalized.slice(0, SIDEBAR_HOME_ICON_TEXT_MAX_LENGTH)
+}
 
 export function resolveSiteBrandingSettings(options: {
   appStateJson?: string | null
@@ -67,6 +95,7 @@ export function mergeSiteBrandingSettings(
 export function resolveUserProfileDisplaySettings(options: {
   appStateJson?: string | null
   ipLocationEnabledFallback?: boolean
+  introductionEnabledFallback?: boolean
 } = {}): UserProfileDisplaySettings {
   const siteSettingsState = readSiteSettingsState(options.appStateJson)
   const userProfile = isRecord(siteSettingsState.userProfile)
@@ -78,6 +107,10 @@ export function resolveUserProfileDisplaySettings(options: {
       typeof userProfile.ipLocationEnabled === "boolean"
         ? userProfile.ipLocationEnabled
         : options.ipLocationEnabledFallback ?? false,
+    introductionEnabled:
+      typeof userProfile.introductionEnabled === "boolean"
+        ? userProfile.introductionEnabled
+        : options.introductionEnabledFallback ?? true,
   }
 }
 
@@ -91,6 +124,7 @@ export function mergeUserProfileDisplaySettings(
     ...siteSettingsState,
     userProfile: {
       ipLocationEnabled: Boolean(input.ipLocationEnabled),
+      introductionEnabled: input.introductionEnabled !== false,
     },
   })
 }
@@ -239,6 +273,34 @@ export function mergeLeftSidebarDisplaySettings(
   })
 }
 
+export function resolveLeftSidebarNavigationSettings(options: {
+  appStateJson?: string | null
+  modeFallback?: LeftSidebarNavigationMode
+} = {}): LeftSidebarNavigationSettings {
+  const siteSettingsState = readSiteSettingsState(options.appStateJson)
+  const leftSidebarNavigation = isRecord(siteSettingsState.leftSidebarNavigation)
+    ? siteSettingsState.leftSidebarNavigation
+    : {}
+
+  return {
+    mode: normalizeLeftSidebarNavigationMode(leftSidebarNavigation.mode, options.modeFallback),
+  }
+}
+
+export function mergeLeftSidebarNavigationSettings(
+  appStateJson: string | null | undefined,
+  input: LeftSidebarNavigationSettings,
+) {
+  const siteSettingsState = readSiteSettingsState(appStateJson)
+
+  return writeSiteSettingsState(appStateJson, {
+    ...siteSettingsState,
+    leftSidebarNavigation: {
+      mode: normalizeLeftSidebarNavigationMode(input.mode),
+    },
+  })
+}
+
 export function normalizeLeftSidebarHomeSettings(
   value: unknown,
   fallback: LeftSidebarHomeSettings = {
@@ -249,12 +311,12 @@ export function normalizeLeftSidebarHomeSettings(
 ): LeftSidebarHomeSettings {
   const source = isRecord(value) ? value : {}
   const name = typeof source.name === "string" ? source.name.trim().slice(0, 24) : ""
-  const icon = typeof source.icon === "string" ? source.icon.trim().slice(0, 1000) : ""
+  const icon = normalizeSidebarHomeIcon(source.icon, fallback.icon)
 
   return {
     enabled: typeof source.enabled === "boolean" ? source.enabled : fallback.enabled,
     name: name || fallback.name,
-    icon: icon || fallback.icon,
+    icon,
   }
 }
 

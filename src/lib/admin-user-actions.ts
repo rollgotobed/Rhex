@@ -5,6 +5,7 @@ import { prisma } from "@/db/client"
 import { countUnreadNotifications } from "@/db/notification-read-queries"
 import {
   demoteUserToUser,
+  findFounderAdminId,
   findUserAvatarProfile,
   findUserUsername,
   findUserStatus,
@@ -21,6 +22,7 @@ import { createGrantedUserBadge, findBadgeSummaryById, findGrantedUserBadge, run
 import { findUserByNicknameInsensitive } from "@/db/user-queries"
 import { createSystemNotification } from "@/lib/notification-writes"
 import { notificationEventBus } from "@/lib/notification-event-bus"
+import { invalidateNotificationUserCache } from "@/lib/notification-redis-cache"
 import { applyPointDelta } from "@/lib/point-center"
 import { POINT_LOG_EVENT_TYPES } from "@/lib/point-log-events"
 
@@ -37,11 +39,21 @@ import {
   type AdminActionDefinition,
 } from "@/lib/admin-action-types"
 import { getBlockedUserStatusChangeMessage, type RestrictiveUserStatus } from "@/lib/admin-user-status-guard"
+import { getBlockedAdminRoleChangeMessage } from "@/lib/admin-user-permission-policy"
+import { canManageTargetUser } from "@/lib/admin-permission-policy"
+import { canAdminWithPermissionOverrides } from "@/lib/admin-permission-overrides"
+import {
+  formatUserBanCleanupSummary,
+  runUserBanCleanupActions,
+  type UserBanCleanupOptions,
+} from "@/lib/admin-user-ban-cleanup"
+import { revalidateUserBadgeMutation } from "@/lib/badge-cache-revalidation"
 import { formatBrowserLocalDateTimeInput, parseBrowserLocalDateTime } from "@/lib/browser-local-datetime"
 import { enforceSensitiveText } from "@/lib/content-safety"
 import { parseBusinessDateTime } from "@/lib/formatters"
 import { ensureCanModerateUser, isScopedModerator, isSiteAdmin } from "@/lib/moderator-permissions"
 import { getServerSiteSettings } from "@/lib/site-settings"
+import { getDefaultUserStatusReason } from "@/lib/user-status-reason"
 import { findUsernameSensitiveWord } from "@/lib/username-sensitive-words"
 import { mergeUserProfileSettings } from "@/lib/user-profile-settings"
 import { revalidateUserSurfaceCache } from "@/lib/user-surface"
@@ -78,6 +90,72 @@ function requireUserStatusRecord(user: UserStatusRecord | null) {
 function ensureCanApplyRestrictiveStatus(user: UserStatusRecord, status: RestrictiveUserStatus) {
   const blockedMessage = getBlockedUserStatusChangeMessage(user, status)
   if (blockedMessage) apiError(403, blockedMessage)
+}
+
+async function ensureCanChangeTargetRole(context: AdminActionContext, user: UserStatusRecord, nextRole: UserRole) {
+  const targetId = normalizePositiveUserId(context.targetId)
+  if (!targetId) {
+    apiError(400, "用户标识不合法")
+  }
+
+  const founderAdminId = await findFounderAdminId()
+  const actorIsFounder = founderAdminId === context.actor.id
+  const blockedMessage = getBlockedAdminRoleChangeMessage({
+    actorId: context.actor.id,
+    targetId,
+    targetRole: user.role,
+    nextRole,
+    actorIsFounder,
+    actorCanManageAdmins: await canAdminWithPermissionOverrides(context.actor, "admin.users.manageAdmins", { isFounder: actorIsFounder }),
+    actorCanManageFounder: await canAdminWithPermissionOverrides(context.actor, "admin.users.manageFounder", { isFounder: actorIsFounder }),
+    targetIsFounder: founderAdminId === targetId,
+  })
+
+  if (blockedMessage) {
+    apiError(403, blockedMessage)
+  }
+}
+
+async function ensureCanManageTargetUserRecord(context: AdminActionContext, user: UserStatusRecord, message = "无权管理该用户") {
+  const targetId = normalizePositiveUserId(context.targetId)
+  if (!targetId) {
+    apiError(400, "用户标识不合法")
+  }
+
+  const founderAdminId = await findFounderAdminId()
+  const actorIsFounder = founderAdminId === context.actor.id
+  if (!canManageTargetUser({
+    actor: context.actor,
+    actorIsFounder,
+    actorCanManageAdmins: await canAdminWithPermissionOverrides(context.actor, "admin.users.manageAdmins", { isFounder: actorIsFounder }),
+    actorCanManageFounder: await canAdminWithPermissionOverrides(context.actor, "admin.users.manageFounder", { isFounder: actorIsFounder }),
+    targetId,
+    targetRole: user.role,
+    targetIsFounder: founderAdminId === targetId,
+  })) {
+    apiError(403, message)
+  }
+}
+
+async function ensureCanResetTargetPassword(context: AdminActionContext, user: UserStatusRecord) {
+  const targetId = normalizePositiveUserId(context.targetId)
+  if (!targetId) {
+    apiError(400, "用户标识不合法")
+  }
+
+  const founderAdminId = await findFounderAdminId()
+  const actorIsFounder = founderAdminId === context.actor.id
+  const actorCanManageAdmins = await canAdminWithPermissionOverrides(context.actor, "admin.users.manageAdmins", { isFounder: actorIsFounder })
+  const actorCanManageFounder = await canAdminWithPermissionOverrides(context.actor, "admin.users.manageFounder", { isFounder: actorIsFounder })
+  if (founderAdminId === targetId && context.actor.id !== targetId && !actorCanManageFounder) {
+    apiError(403, "不能重置超级管理员账号的密码")
+  }
+
+  if (user.role === UserRole.ADMIN && context.actor.id !== targetId && !actorCanManageAdmins) {
+    apiError(403, "不能重置其他管理员账号的密码")
+  }
+
+  await ensureCanManageTargetUserRecord(context, user, "无权重置该用户密码")
 }
 
 interface StatusExpirationInput {
@@ -117,15 +195,42 @@ function readStatusExpiration(context: AdminActionContext): StatusExpirationInpu
   }
 }
 
-function buildStatusActionMessage(actionText: string, expiration: StatusExpirationInput | null) {
-  return expiration
-    ? `${actionText}，将在 ${expiration.displayText} 解禁`
-    : `${actionText}`
+function readStatusReason(context: AdminActionContext, fallback: string) {
+  const reason = context.message.trim()
+  return reason || fallback
+}
+
+function buildStatusActionDetail(context: AdminActionContext, actionText: string, fallbackReason: string) {
+  const expiration = readStatusExpiration(context)
+  const reason = readStatusReason(context, fallbackReason)
+  const expirationText = expiration
+    ? `将在 ${expiration.displayText} 自动解除`
+    : "永久"
+
+  return `${actionText}：${reason}（${expirationText}）`
+}
+
+function setStatusActionDetail(context: AdminActionContext, actionText: string, fallbackReason: string, expiration: StatusExpirationInput | null) {
+  const reason = readStatusReason(context, fallbackReason)
+  const expirationText = expiration
+    ? `将在 ${expiration.displayText} 自动解除`
+    : "永久"
+
+  context.detailOverride = `${actionText}：${reason}（${expirationText}）`
 }
 
 function buildAdminPointAdjustReason(message: string) {
   const trimmedMessage = message.trim()
   return trimmedMessage ? `管理员调整用户积分：${trimmedMessage}` : "管理员调整用户积分"
+}
+
+function readUserBanCleanupOptions(context: AdminActionContext): UserBanCleanupOptions {
+  return {
+    offlineAllPosts: Boolean(context.body.offlineAllPosts),
+    offlineAllComments: Boolean(context.body.offlineAllComments),
+    clearProfile: Boolean(context.body.clearProfile),
+    clearSiteChatMessages: Boolean(context.body.clearSiteChatMessages),
+  }
 }
 
 function buildAdminPointAdjustNotification(params: {
@@ -151,18 +256,19 @@ function buildAdminPointAdjustNotification(params: {
 }
 
 export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
-  "user.mute": defineAdminAction({ targetType: "USER", buildDetail: (context) => buildStatusActionMessage("管理员禁言用户", readStatusExpiration(context)) }, async (context) => {
+  "user.mute": defineAdminAction({ targetType: "USER", buildDetail: (context) => buildStatusActionDetail(context, "管理员禁言用户", getDefaultUserStatusReason(UserStatus.MUTED)) }, async (context) => {
     const userId = normalizePositiveUserId(context.targetId)
     if (!userId) apiError(400, "用户标识不合法")
     const user = requireUserStatusRecord(await findUserStatus(userId))
     ensureCanApplyRestrictiveStatus(user, UserStatus.MUTED)
     const statusExpiration = readStatusExpiration(context)
+    setStatusActionDetail(context, "管理员禁言用户", getDefaultUserStatusReason(UserStatus.MUTED), statusExpiration)
     await ensureCanModerateUser(context.actor, {
       targetUserId: userId,
       postId: readAdminActionString(context.body, "postId") || undefined,
       commentId: readAdminActionString(context.body, "commentId") || undefined,
     })
-    await updateUserStatus(userId, UserStatus.MUTED, statusExpiration?.expiresAt ?? null)
+    await updateUserStatus(userId, UserStatus.MUTED, statusExpiration?.expiresAt ?? null, readStatusReason(context, getDefaultUserStatusReason(UserStatus.MUTED)))
 
     await writeAdminActionLog(context, adminUserActionHandlers["user.mute"].metadata)
     return { message: "用户已禁言" }
@@ -184,22 +290,38 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
     await writeAdminActionLog(context, adminUserActionHandlers["user.activate"].metadata)
     return { message: "用户状态已恢复" }
   }),
-  "user.ban": defineAdminAction({ targetType: "USER", buildDetail: (context) => buildStatusActionMessage("管理员拉黑用户", readStatusExpiration(context)) }, async (context) => {
+  "user.ban": defineAdminAction({ targetType: "USER", buildDetail: (context) => buildStatusActionDetail(context, "管理员拉黑用户", getDefaultUserStatusReason(UserStatus.BANNED)) }, async (context) => {
     if (!isSiteAdmin(context.actor)) apiError(403, "仅管理员可封禁用户")
     const userId = normalizePositiveUserId(context.targetId)
     if (!userId) apiError(400, "用户标识不合法")
     const user = requireUserStatusRecord(await findUserStatus(userId))
     ensureCanApplyRestrictiveStatus(user, UserStatus.BANNED)
+    await ensureCanManageTargetUserRecord(context, user, "无权封禁该用户")
     const statusExpiration = readStatusExpiration(context)
-    await updateUserStatus(userId, UserStatus.BANNED, statusExpiration?.expiresAt ?? null)
+    setStatusActionDetail(context, "管理员拉黑用户", getDefaultUserStatusReason(UserStatus.BANNED), statusExpiration)
+    const statusReason = readStatusReason(context, getDefaultUserStatusReason(UserStatus.BANNED))
+    await updateUserStatus(userId, UserStatus.BANNED, statusExpiration?.expiresAt ?? null, statusReason)
+    const cleanupResult = await runUserBanCleanupActions({
+      userId,
+      adminUserId: context.adminUserId,
+      options: readUserBanCleanupOptions(context),
+      reason: statusReason,
+    })
+    const cleanupSummary = formatUserBanCleanupSummary(cleanupResult)
+    if (cleanupSummary) {
+      context.detailOverride = `${context.detailOverride ?? buildStatusActionDetail(context, "管理员拉黑用户", getDefaultUserStatusReason(UserStatus.BANNED))}；附加处理：${cleanupSummary}`
+    }
 
     await writeAdminActionLog(context, adminUserActionHandlers["user.ban"].metadata)
-    return { message: "用户已拉黑" }
+    return { message: cleanupSummary ? `用户已拉黑，${cleanupSummary}` : "用户已拉黑" }
   }),
   "user.promoteModerator": defineAdminAction({ targetType: "USER", buildDetail: () => "管理员提升为版主" }, async (context) => {
     if (!isSiteAdmin(context.actor)) apiError(403, "仅管理员可设置版主")
     const userId = normalizePositiveUserId(context.targetId)
     if (!userId) apiError(400, "用户标识不合法")
+    const user = requireUserStatusRecord(await findUserStatus(userId))
+    await ensureCanManageTargetUserRecord(context, user, "无权设置该用户为版主")
+    await ensureCanChangeTargetRole(context, user, UserRole.MODERATOR)
     await updateUserRole(userId, UserRole.MODERATOR, UserStatus.ACTIVE)
 
     await writeAdminActionLog(context, adminUserActionHandlers["user.promoteModerator"].metadata)
@@ -209,6 +331,8 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
     if (!isSiteAdmin(context.actor)) apiError(403, "仅管理员可设置管理员")
     const userId = normalizePositiveUserId(context.targetId)
     if (!userId) apiError(400, "用户标识不合法")
+    const user = requireUserStatusRecord(await findUserStatus(userId))
+    await ensureCanChangeTargetRole(context, user, UserRole.ADMIN)
     await promoteUserToAdmin(userId)
 
     await writeAdminActionLog(context, adminUserActionHandlers["user.setAdmin"].metadata)
@@ -218,6 +342,9 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
     if (!isSiteAdmin(context.actor)) apiError(403, "仅管理员可调整角色")
     const userId = normalizePositiveUserId(context.targetId)
     if (!userId) apiError(400, "用户标识不合法")
+    const user = requireUserStatusRecord(await findUserStatus(userId))
+    await ensureCanManageTargetUserRecord(context, user, "无权调整该用户角色")
+    await ensureCanChangeTargetRole(context, user, UserRole.USER)
     await demoteUserToUser(userId)
 
     await writeAdminActionLog(context, adminUserActionHandlers["user.demoteToUser"].metadata)
@@ -227,6 +354,8 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
     if (!isSiteAdmin(context.actor)) apiError(403, "仅管理员可调整积分")
     const userId = normalizePositiveUserId(context.targetId)
     if (!userId) apiError(400, "用户标识不合法")
+    const targetUser = requireUserStatusRecord(await findUserStatus(userId))
+    await ensureCanManageTargetUserRecord(context, targetUser, "无权调整该用户积分")
     const points = Math.max(0, readAdminActionNumber(context.body, "points") ?? 0)
     const settings = await getServerSiteSettings()
     const result = await prisma.$transaction(async (tx) => {
@@ -297,6 +426,7 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
       }
     })
     if (result.delta !== 0) {
+      await invalidateNotificationUserCache(userId)
       await notificationEventBus.publish({
         type: "notification.count",
         userId,
@@ -320,6 +450,8 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
     const newPassword = String(context.body.newPassword ?? "")
     if (!newPassword) apiError(400, "新密码不能为空")
     if (newPassword.length < 6 || newPassword.length > 64) apiError(400, "新密码长度需为 6-64 位")
+    const userStatus = requireUserStatusRecord(await findUserStatus(userId))
+    await ensureCanResetTargetPassword(context, userStatus)
     const user = await findUserUsername(userId)
     if (!user) apiError(404, "用户不存在")
     const passwordHash = await bcrypt.hash(newPassword, 10)
@@ -330,6 +462,9 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
   }),
   "user.profile.note": defineAdminAction({ targetType: "USER", buildDetail: () => "管理员添加用户备注" }, async (context) => {
     if (!isSiteAdmin(context.actor)) apiError(403, "仅管理员可记录用户备注")
+    const userId = normalizePositiveUserId(context.targetId)
+    if (!userId) apiError(400, "用户标识不合法")
+    await ensureCanManageTargetUserRecord(context, requireUserStatusRecord(await findUserStatus(userId)), "无权记录该用户备注")
     await writeAdminActionLog(context, adminUserActionHandlers["user.profile.note"].metadata)
     return { message: "备注已记录" }
   }),
@@ -337,6 +472,7 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
     if (!isSiteAdmin(context.actor)) apiError(403, "仅管理员可修改用户头像")
     const userId = normalizePositiveUserId(context.targetId)
     if (!userId) apiError(400, "用户标识不合法")
+    await ensureCanManageTargetUserRecord(context, requireUserStatusRecord(await findUserStatus(userId)), "无权修改该用户头像")
 
     const avatarPath = readAdminActionString(context.body, "avatarPath")
     if (avatarPath.length > 1024) {
@@ -356,6 +492,7 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
     if (!isSiteAdmin(context.actor)) apiError(403, "仅管理员可修改基础资料")
     const userId = normalizePositiveUserId(context.targetId)
     if (!userId) apiError(400, "用户标识不合法")
+    await ensureCanManageTargetUserRecord(context, requireUserStatusRecord(await findUserStatus(userId)), "无权修改该用户资料")
 
     const [currentUser, settings] = await Promise.all([
       findUserUsername(userId),
@@ -432,6 +569,7 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
     if (!isSiteAdmin(context.actor)) apiError(403, "仅管理员可调整 VIP")
     const userId = normalizePositiveUserId(context.targetId)
     if (!userId) apiError(400, "用户标识不合法")
+    await ensureCanManageTargetUserRecord(context, requireUserStatusRecord(await findUserStatus(userId)), "无权调整该用户 VIP")
     const user = await findUserVipState(userId)
     if (!user) apiError(404, "用户不存在")
     const isVipActive = Boolean(user.vipExpiresAt && new Date(user.vipExpiresAt).getTime() > Date.now())
@@ -444,6 +582,7 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
     if (!isSiteAdmin(context.actor)) apiError(403, "仅管理员可配置 VIP")
     const userId = normalizePositiveUserId(context.targetId)
     if (!userId) apiError(400, "用户标识不合法")
+    await ensureCanManageTargetUserRecord(context, requireUserStatusRecord(await findUserStatus(userId)), "无权配置该用户 VIP")
     const vipLevel = normalizeConfigurableVipLevel(readAdminActionNumber(context.body, "vipLevel"), 1)
     const vipExpiresAt = context.body.vipExpiresAt ? parseBusinessDateTime(String(context.body.vipExpiresAt)) : null
 
@@ -457,9 +596,10 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
     const badgeName = readAdminActionString(context.body, "badgeName")
     return badgeName ? `管理员手动颁发勋章：${badgeName}` : "管理员手动颁发勋章"
   } }, async (context) => {
-    if (!isSiteAdmin(context.actor)) apiError(403, "仅管理员可手动颁发勋章")
+    if (!await canAdminWithPermissionOverrides(context.actor, "admin.users.grantBadges", { isFounder: await findFounderAdminId() === context.actor.id })) apiError(403, "仅管理员可手动颁发勋章")
     const userId = normalizePositiveUserId(context.targetId)
     if (!userId) apiError(400, "用户标识不合法")
+    await ensureCanManageTargetUserRecord(context, requireUserStatusRecord(await findUserStatus(userId)), "无权给该用户颁发勋章")
     const badgeId = requireAdminActionString(context.body, "badgeId", "请选择要颁发的勋章")
     const badge = await findBadgeSummaryById(badgeId)
     if (!badge) apiError(404, "勋章不存在")
@@ -493,6 +633,7 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
         content: `管理员已为你手动颁发勋章“${badge.name}”。你可以前往勋章中心查看并决定是否佩戴展示。`,
       })
     })
+    revalidateUserBadgeMutation(userId)
 
     await writeAdminActionLog(context, adminUserActionHandlers["user.badge.grant"].metadata)
     return { message: `已向 @${user.username} 颁发勋章：${badge.name}` }
@@ -504,6 +645,7 @@ export const adminUserActionHandlers: Record<string, AdminActionDefinition> = {
     if (!isSiteAdmin(context.actor)) apiError(403, "仅管理员可手动发送通知")
     const userId = normalizePositiveUserId(context.targetId)
     if (!userId) apiError(400, "用户标识不合法")
+    await ensureCanManageTargetUserRecord(context, requireUserStatusRecord(await findUserStatus(userId)), "无权给该用户发送通知")
     const title = requireAdminActionString(context.body, "title", "请填写通知标题")
     const content = requireAdminActionString(context.body, "content", "请填写通知内容")
     const user = await findUserUsername(userId)

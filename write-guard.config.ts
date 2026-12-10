@@ -134,15 +134,11 @@ const writeGuardConfig = {
     },
   },
   "invite-codes-purchase": {
-    description: "邀请码购买防重，避免连点重复扣积分。",
+    description: "邀请码购买短冷却，避免连点重复扣积分；批量购买由购买数量参数承载。",
     scope: "invite-codes-purchase",
     cooldownMs: 1_500,
     cooldownMessage: "购买操作过于频繁，请稍后再试",
     releaseOnError: true,
-    dedupe: {
-      windowMs: 10_000,
-      parts: ["userId"],
-    },
   },
   "messages-delete": {
     description: "私信会话删除去重，避免短时间重复删除同一会话。",
@@ -335,6 +331,18 @@ const writeGuardConfig = {
     dedupe: {
       windowMs: 10_000,
       parts: ["userId", "requestId"],
+    },
+  },
+  "verification-application-submit": {
+    description: "认证申请防重，避免连点造成重复申请和重复扣积分。",
+    scope: "verification-application-submit",
+    cooldownMs: 1_500,
+    cooldownMessage: "认证申请提交过于频繁，请稍后再试",
+    releaseOnError: true,
+    dedupe: {
+      windowMs: 10_000,
+      parts: ["userId", "verificationTypeId", "content", "customIconText", "customDescription", "formResponse"],
+      separator: "|",
     },
   },
 } satisfies WriteGuardPolicyConfigMap

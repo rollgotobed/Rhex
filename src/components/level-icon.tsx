@@ -1,6 +1,7 @@
 "use client"
 
 import { cn } from "@/lib/utils"
+import { isImageSource, isSvgMarkup, sanitizeInlineSvgMarkup } from "@/lib/icon-source"
 
 interface LevelIconProps {
   icon?: string | null
@@ -9,31 +10,6 @@ interface LevelIconProps {
   svgClassName?: string
   emojiClassName?: string
   title?: string
-}
-
-const SVG_WRAPPER_PATTERN = /^<svg[\s\S]*<\/svg>$/i
-const REMOTE_URL_PATTERN = /^(https?:)?\/\//i
-const DATA_IMAGE_PATTERN = /^data:image\//i
-const BLOB_URL_PATTERN = /^blob:/i
-const LOCAL_ASSET_PATTERN = /^(\/|\.\/|\.\.\/)/
-
-function isSvgMarkup(value: string) {
-  return SVG_WRAPPER_PATTERN.test(value.trim())
-}
-
-function isImageSource(value: string) {
-  const normalizedValue = value.trim()
-
-  if (!normalizedValue || isSvgMarkup(normalizedValue)) {
-    return false
-  }
-
-  return (
-    REMOTE_URL_PATTERN.test(normalizedValue) ||
-    DATA_IMAGE_PATTERN.test(normalizedValue) ||
-    BLOB_URL_PATTERN.test(normalizedValue) ||
-    LOCAL_ASSET_PATTERN.test(normalizedValue)
-  )
 }
 
 export function normalizeLevelIcon(icon?: string | null) {
@@ -55,7 +31,7 @@ export function isLevelImageIcon(icon?: string | null) {
 }
 
 function buildSvgMarkup(svg: string, color?: string) {
-  let markup = svg.trim()
+  let markup = sanitizeInlineSvgMarkup(svg)
 
   if (!markup) {
     return ""
@@ -67,7 +43,7 @@ function buildSvgMarkup(svg: string, color?: string) {
     // Preserve embedded SVG colors. Only fall back to currentColor when the SVG
     // does not declare its own paint attributes and is intended to inherit text color.
     if (!hasExplicitPaint && !/\s(fill|stroke)=/i.test(markup)) {
-      markup = markup.replace(/^<svg\b/i, '<svg fill="currentColor"')
+      markup = markup.replace(/<svg\b/i, '<svg fill="currentColor"')
     }
   }
 
@@ -76,8 +52,9 @@ function buildSvgMarkup(svg: string, color?: string) {
 
 export function LevelIcon({ icon, color, className, svgClassName, emojiClassName, title }: LevelIconProps) {
   const normalizedIcon = normalizeLevelIcon(icon)
+  const svgMarkup = isLevelSvgIcon(normalizedIcon) ? buildSvgMarkup(normalizedIcon, color) : ""
 
-  if (isLevelSvgIcon(normalizedIcon)) {
+  if (svgMarkup) {
     return (
       <span
         title={title}
@@ -88,7 +65,7 @@ export function LevelIcon({ icon, color, className, svgClassName, emojiClassName
         <span
           aria-hidden={title ? undefined : true}
           className={cn("inline-flex h-full w-auto max-w-full flex-none items-center justify-center [&>svg]:block [&>svg]:h-full [&>svg]:w-auto [&>svg]:max-w-full", svgClassName)}
-          dangerouslySetInnerHTML={{ __html: buildSvgMarkup(normalizedIcon, color) }}
+          dangerouslySetInnerHTML={{ __html: svgMarkup }}
         />
       </span>
     )
@@ -109,6 +86,19 @@ export function LevelIcon({ icon, color, className, svgClassName, emojiClassName
           aria-hidden={title ? undefined : true}
           className={cn("h-full w-auto max-w-full flex-none object-contain", svgClassName)}
         />
+      </span>
+    )
+  }
+
+  if (isLevelSvgIcon(normalizedIcon) || normalizedIcon.startsWith("<") || normalizedIcon.includes("<svg")) {
+    return (
+      <span
+        title={title}
+        aria-label={title}
+        className={cn("inline-flex shrink-0 items-center justify-center leading-none", className, emojiClassName)}
+        style={color ? { color } : undefined}
+      >
+        ⭐
       </span>
     )
   }

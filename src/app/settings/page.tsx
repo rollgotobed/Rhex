@@ -10,7 +10,10 @@ import { getSiteSettings } from "@/lib/site-settings"
 export async function generateMetadata(props: PageProps<"/settings">): Promise<Metadata> {
   const [searchParams, settings] = await Promise.all([props.searchParams, getSiteSettings()])
   const route = resolveSettingsRoute(searchParams)
-  const currentTab = !settings.boardApplicationEnabled && route.currentTab === "board-applications"
+  const currentTab = (
+    (!settings.boardApplicationEnabled && route.currentTab === "board-applications")
+    || (!settings.oauthServerEnabled && route.currentTab === "oauth-apps")
+  )
     ? "profile"
     : route.currentTab
 
@@ -26,13 +29,14 @@ export default async function SettingsPage(props: PageProps<"/settings">) {
   return (
     <div className="min-h-screen bg-background">
       <SiteHeader />
-      <main className="mx-auto max-w-[1240px] px-4 sm:py-8 lg:px-6">
+      <main className="mx-auto max-w-[1200px] px-1 sm:py-8">
         <AddonSlotRenderer slot="settings.page.before" />
         <AddonSurfaceRenderBoundary surface="settings.page" props={{ data }}>
           <SettingsShell
             profile={data.profile}
             pointName={data.settings.pointName}
             boardApplicationEnabled={data.settings.boardApplicationEnabled}
+            oauthApplicationsVisible={data.settings.oauthServerEnabled}
             sidebarTop={<AddonSlotRenderer slot="settings.sidebar.top" />}
             sidebarBottom={<AddonSlotRenderer slot="settings.sidebar.bottom" />}
             contentBefore={<AddonSlotRenderer slot="settings.content.before" />}

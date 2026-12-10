@@ -2,13 +2,13 @@
 
 import Image from "next/image"
 import { ExternalLink, Gift, Heart, Loader2 } from "lucide-react"
-import { useEffect, useMemo, useState, useTransition } from "react"
+import { useMemo, useState, useTransition } from "react"
 
 import { LevelIcon } from "@/components/level-icon"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { toast } from "@/components/ui/toast"
 import { getAvatarUrl } from "@/lib/avatar"
-import { formatNumber, formatRelativeTime } from "@/lib/formatters"
+import { formatCompactNumber, formatCompactPointValue, formatNumber, formatRelativeTime } from "@/lib/formatters"
 import type { RssEntrySupportSummary } from "@/lib/rss-interactions"
 import type { RssUniverseFeedPageData } from "@/lib/rss-public-feed"
 import { cn } from "@/lib/utils"
@@ -39,26 +39,32 @@ async function readJson<T>(input: RequestInfo | URL, init?: RequestInit) {
   }
 }
 
+type RssUniverseFeedViewProps = {
+  items: RssUniverseFeedPageData["items"]
+  support?: RssSupportConfig
+}
+
 export function RssUniverseFeedView({
   items,
   support = defaultSupportConfig,
-}: {
-  items: RssUniverseFeedPageData["items"]
-  support?: RssSupportConfig
-}) {
+}: RssUniverseFeedViewProps) {
+  const feedKey = useMemo(
+    () => JSON.stringify({ items, currentUserPoints: support.currentUserPoints }),
+    [items, support.currentUserPoints],
+  )
+
+  return <RssUniverseFeedViewContent key={feedKey} items={items} support={support} />
+}
+
+function RssUniverseFeedViewContent({
+  items,
+  support,
+}: Required<RssUniverseFeedViewProps>) {
   const [entries, setEntries] = useState(items)
   const [points, setPoints] = useState(support.currentUserPoints)
   const [activeEntryId, setActiveEntryId] = useState<string | null>(null)
   const [isPending, startTransition] = useTransition()
   const firstAmount = support.allowedAmounts[0] ?? 0
-
-  useEffect(() => {
-    setEntries(items)
-  }, [items])
-
-  useEffect(() => {
-    setPoints(support.currentUserPoints)
-  }, [support.currentUserPoints])
 
   const giftMap = useMemo(() => new Map(support.gifts.map((gift) => [gift.id, gift])), [support.gifts])
 
@@ -188,9 +194,10 @@ export function RssUniverseFeedView({
                       )}
                       disabled={isPending}
                       onClick={() => handleLike(item)}
+                      title={`${formatNumber(item.likeCount)} 点赞`}
                     >
                       {isPending ? <Loader2 data-icon="inline-start" className="animate-spin" /> : <Heart data-icon="inline-start" className={item.viewerLiked ? "fill-current" : ""} />}
-                      {formatNumber(item.likeCount)}
+                      <span className="tabular-nums">{formatCompactNumber(item.likeCount)}</span>
                     </button>
 
                     <Popover open={activeEntryId === item.id} onOpenChange={(open) => setActiveEntryId(open ? item.id : null)}>
@@ -204,8 +211,8 @@ export function RssUniverseFeedView({
                       <PopoverContent align="start" sideOffset={8} className="z-[240] w-max min-w-72 max-w-[calc(100vw-1rem)] rounded-[22px] p-5 shadow-xl sm:max-w-[34rem]">
                         <div className="flex max-w-full flex-col gap-4">
                           <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
-                            <span>余额 {formatNumber(points)} {support.pointName}</span>
-                            <span>已消耗 {formatNumber(item.tipTotalPoints)}</span>
+                            <span>余额 {formatCompactPointValue(points)} {support.pointName}</span>
+                            <span>已消耗 {formatCompactPointValue(item.tipTotalPoints)}</span>
                           </div>
 
                           {support.gifts.length > 0 ? (
@@ -217,10 +224,10 @@ export function RssUniverseFeedView({
                                   className="inline-flex h-14 min-w-20 items-center justify-center gap-2 rounded-full border border-border bg-card px-4 text-lg transition-colors hover:bg-accent disabled:opacity-60"
                                   disabled={isPending}
                                   onClick={() => handleTip(item, { amount: gift.price, giftId: gift.id })}
-                                  title={`${gift.name} · ${gift.price} ${support.pointName}`}
+                                  title={`${gift.name} · ${formatCompactPointValue(gift.price)} ${support.pointName}`}
                                 >
                                   <LevelIcon icon={gift.icon} className="size-5" emojiClassName="text-xl leading-none" svgClassName="[&>svg]:block [&>svg]:size-full" title={gift.name} />
-                                  <span className="text-base">{gift.price}</span>
+                                  <span className="text-base">{formatCompactPointValue(gift.price)}</span>
                                 </button>
                               ))}
                             </div>

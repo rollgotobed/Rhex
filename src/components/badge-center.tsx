@@ -1,6 +1,7 @@
 "use client"
 
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { useMemo, useState, useTransition } from "react"
 
 import { LevelIcon } from "@/components/level-icon"
@@ -16,6 +17,7 @@ import {
 } from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/rbutton"
 import { Tooltip } from "@/components/ui/tooltip"
+import { formatCompactPointValue } from "@/lib/formatters"
 
 
 interface BadgeCenterItem {
@@ -57,6 +59,7 @@ interface BadgeCenterProps {
 const MAX_DISPLAYED_BADGES = 3
 
 export function BadgeCenter({ badges, isLoggedIn, pointName = "积分" }: BadgeCenterProps) {
+  const router = useRouter()
   const [items, setItems] = useState(badges)
   const [activeCategory, setActiveCategory] = useState<string>("全部")
   const [feedback, setFeedback] = useState("")
@@ -103,6 +106,9 @@ export function BadgeCenter({ badges, isLoggedIn, pointName = "积分" }: BadgeC
             canDisplay: true,
           },
         } : item)))
+        // A fetch does not invalidate the browser App Router cache. Refresh
+        // after the local update so related surfaces see the same write.
+        router.refresh()
       }
     })
   }
@@ -158,6 +164,7 @@ export function BadgeCenter({ badges, isLoggedIn, pointName = "积分" }: BadgeC
           },
         }
       }))
+      router.refresh()
     })
   }
 
@@ -198,8 +205,8 @@ export function BadgeCenter({ badges, isLoggedIn, pointName = "积分" }: BadgeC
               ? badge.eligibility.progressText
               : badge.eligibility.purchaseRequired
                 ? badge.eligibility.canAffordPurchase
-                  ? `支付 ${badge.eligibility.pointsCost} ${pointName}领取`
-                  : `需要 ${badge.eligibility.pointsCost} ${pointName}`
+                  ? `支付 ${formatCompactPointValue(badge.eligibility.pointsCost)} ${pointName}领取`
+                  : `需要 ${formatCompactPointValue(badge.eligibility.pointsCost)} ${pointName}`
                 : "立即领取"
           const claimButtonDisabled = !isLoggedIn || badge.eligibility.alreadyGranted || !badge.eligibility.eligible || isPending || (badge.eligibility.purchaseRequired && !badge.eligibility.canAffordPurchase)
           const displayButtonLabel = badge.display.isDisplayed ? "取消佩戴" : "佩戴" 
@@ -259,7 +266,7 @@ export function BadgeCenter({ badges, isLoggedIn, pointName = "积分" }: BadgeC
           <AlertDialogHeader>
             <AlertDialogTitle>确认领取付费勋章</AlertDialogTitle>
             <AlertDialogDescription className="leading-6">
-              确认支付 {claimConfirmationBadge?.eligibility.pointsCost ?? 0} {pointName} 领取「{claimConfirmationBadge?.name ?? "勋章"}」吗？确认后会立即扣除余额并发放勋章。
+              确认支付 {formatCompactPointValue(claimConfirmationBadge?.eligibility.pointsCost ?? 0)} {pointName} 领取「{claimConfirmationBadge?.name ?? "勋章"}」吗？确认后会立即扣除余额并发放勋章。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

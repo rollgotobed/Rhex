@@ -8,6 +8,7 @@ import {
   toggleAdminAnnouncementPin,
   updateAdminAnnouncementStatus,
 } from "@/lib/admin-announcements"
+import { revalidateSiteDocumentsCache } from "@/lib/site-documents"
 
 export const GET = createAdminRouteHandler(async () => {
   const items = await getAdminAnnouncementList()
@@ -16,6 +17,7 @@ export const GET = createAdminRouteHandler(async () => {
   errorMessage: "获取站点文档失败",
   logPrefix: "[api/admin/announcements:GET] unexpected error",
   unauthorizedMessage: "无权访问",
+  permission: "admin.operations.manage",
 })
 
 export const POST = createAdminRouteHandler(async ({ request }) => {
@@ -37,6 +39,7 @@ export const POST = createAdminRouteHandler(async ({ request }) => {
 
   if (action === "delete") {
     await removeAdminAnnouncement(String(input.id ?? ""))
+    revalidateSiteDocumentsCache()
     revalidatePath("/")
     revalidatePath("/help")
     revalidatePath("/announcements")
@@ -46,6 +49,7 @@ export const POST = createAdminRouteHandler(async ({ request }) => {
 
   if (action === "toggle-pin") {
     await toggleAdminAnnouncementPin(String(input.id ?? ""), Boolean(input.isPinned))
+    revalidateSiteDocumentsCache()
     revalidatePath("/")
     revalidatePath("/help")
     revalidatePath("/announcements")
@@ -55,6 +59,7 @@ export const POST = createAdminRouteHandler(async ({ request }) => {
 
   if (action === "update-status") {
     await updateAdminAnnouncementStatus(String(input.id ?? ""), input.status)
+    revalidateSiteDocumentsCache()
     revalidatePath("/")
     revalidatePath("/help")
     revalidatePath("/announcements")
@@ -64,6 +69,7 @@ export const POST = createAdminRouteHandler(async ({ request }) => {
 
   await saveAdminAnnouncement(input)
 
+  revalidateSiteDocumentsCache()
   revalidatePath("/")
   revalidatePath("/help")
   revalidatePath("/announcements")
@@ -73,4 +79,5 @@ export const POST = createAdminRouteHandler(async ({ request }) => {
   errorMessage: "站点文档操作失败",
   logPrefix: "[api/admin/announcements:POST] unexpected error",
   unauthorizedMessage: "无权操作",
+  permission: "admin.operations.manage",
 })

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import type { KeyboardEvent as ReactKeyboardEvent } from "react"
 import { createPortal } from "react-dom"
+import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 
 import { useAddonEditorToolbarItems } from "@/addons-host/client/addon-runtime-provider"
 import type {
@@ -14,7 +15,6 @@ import {
   AiMentionPanel,
   buildMentionInsertText,
   findActiveMentionQuery,
-  type ActiveMentionQuery,
   type MentionChoice,
   type MentionPanelPosition,
 } from "@/components/refined-rich-post-editor/ai-mention-panel"
@@ -39,7 +39,7 @@ import { useEditorCommands } from "@/components/refined-rich-post-editor/use-edi
 import { useEditorPanels } from "@/components/refined-rich-post-editor/use-editor-panels"
 import { useEditorSelection } from "@/components/refined-rich-post-editor/use-editor-selection"
 import { useEditorViewState } from "@/components/refined-rich-post-editor/use-editor-view-state"
-import { useMarkdownEmojiMap, useMarkdownImageUploadEnabled } from "@/components/site-settings-provider"
+import { useEditorToolbarSettings, useMarkdownEmojiMap, useMarkdownImageUploadEnabled } from "@/components/site-settings-provider"
 import { useImageUpload } from "@/hooks/use-image-upload"
 import { getClientPlatform } from "@/lib/client-platform"
 import { cn } from "@/lib/utils"
@@ -140,6 +140,7 @@ export function RefinedRichPostEditor({
   markdownEmojiMap: externalMarkdownEmojiMap,
   markdownImageUploadEnabled: externalMarkdownImageUploadEnabled,
   shellClassName,
+  renderFullscreenInDialogPortal = false,
   privateReplyPostId,
   privateReplyRecipient,
   onPrivateReplyInsert,
@@ -170,13 +171,14 @@ export function RefinedRichPostEditor({
     selectionStore.getSnapshot,
     selectionStore.getSnapshot,
   )
-  const [activeMention, setActiveMention] = useState<ActiveMentionQuery | null>(null)
   const [mentionPanelPosition, setMentionPanelPosition] = useState<MentionPanelPosition | null>(null)
   const [mentionActiveIndex, setMentionActiveIndex] = useState(0)
   const [mentionChoices, setMentionChoices] = useState<MentionChoice[]>([])
+  const [dismissedMentionSignature, setDismissedMentionSignature] = useState<string | null>(null)
   const shortcutPlatform = useMemo(() => (isClient ? getClientPlatform() : "other"), [isClient])
   const markdownEmojiMap = useMarkdownEmojiMap(externalMarkdownEmojiMap)
   const markdownImageUploadEnabled = useMarkdownImageUploadEnabled(externalMarkdownImageUploadEnabled)
+  const toolbarSettings = useEditorToolbarSettings()
   const toolbarItems = useAddonEditorToolbarItems(context)
   const imageToolbarTip = markdownImageUploadEnabled ? TOOLBAR_TIPS.imageUpload : TOOLBAR_TIPS.imageRemote
 
@@ -250,12 +252,23 @@ export function RefinedRichPostEditor({
     closeBase64Dialog: panels.base64Dialog.closeDialog,
   })
 
+  const mentionPanelEnabled = !disabled && (viewState.activeTab === "write" || viewState.activeTab === "live-preview")
+  const detectedMention = useMemo(() => (
+    mentionPanelEnabled
+      ? findActiveMentionQuery(value, editorSelection.start, editorSelection.end)
+      : null
+  ), [editorSelection.end, editorSelection.start, mentionPanelEnabled, value])
+  const mentionSignature = detectedMention
+    ? `${detectedMention.start}:${detectedMention.end}:${detectedMention.query}`
+    : null
+  const visibleMention = mentionSignature === dismissedMentionSignature ? null : detectedMention
+
   const closeMentionPanel = useCallback(() => {
-    setActiveMention(null)
+    setDismissedMentionSignature(mentionSignature)
     setMentionPanelPosition(null)
     setMentionActiveIndex(0)
     setMentionChoices([])
-  }, [])
+  }, [mentionSignature])
 
   const handleEditorChange = useCallback((nextValue: string, nextSelection?: EditorSelectionRange) => {
     if (nextSelection) {
@@ -265,23 +278,23 @@ export function RefinedRichPostEditor({
   }, [onChange, updateSelection])
 
   const insertMentionChoice = useCallback((choice: MentionChoice) => {
-    if (!activeMention) {
+    if (!visibleMention) {
       return
     }
 
     const insertText = buildMentionInsertText(choice)
-    const nextValue = `${value.slice(0, activeMention.start)}${insertText}${value.slice(activeMention.end)}`
-    const nextSelection = activeMention.start + insertText.length
+    const nextValue = `${value.slice(0, visibleMention.start)}${insertText}${value.slice(visibleMention.end)}`
+    const nextSelection = visibleMention.start + insertText.length
     selectionState.applyEditorUpdate({
       value: nextValue,
       selectionStart: nextSelection,
       selectionEnd: nextSelection,
     })
     closeMentionPanel()
-  }, [activeMention, closeMentionPanel, selectionState, value])
+  }, [closeMentionPanel, selectionState, value, visibleMention])
 
   const handleEditorKeyDown = useCallback((event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (activeMention && !event.nativeEvent.isComposing) {
+    if (visibleMention && !event.nativeEvent.isComposing) {
       if (event.key === "Escape") {
         event.preventDefault()
         closeMentionPanel()
@@ -308,34 +321,20 @@ export function RefinedRichPostEditor({
     }
 
     commands.handleTextareaKeyDown(event)
-  }, [activeMention, closeMentionPanel, commands, insertMentionChoice, mentionActiveIndex, mentionChoices])
-
-  useLayoutEffect(() => {
-    if (disabled || (viewState.activeTab !== "write" && viewState.activeTab !== "live-preview")) {
-      closeMentionPanel()
-      return
-    }
-
-    const nextMention = findActiveMentionQuery(value, editorSelection.start, editorSelection.end)
-    setActiveMention(nextMention)
-    if (!nextMention) {
-      setMentionPanelPosition(null)
-      setMentionChoices([])
-    }
-  }, [closeMentionPanel, disabled, editorSelection.end, editorSelection.start, value, viewState.activeTab])
+  }, [closeMentionPanel, commands, insertMentionChoice, mentionActiveIndex, mentionChoices, visibleMention])
 
   const syncMentionPanelPosition = useCallback(() => {
     const textarea = textareaRef.current
-    if (!activeMention || !textarea) {
+    if (!visibleMention || !textarea) {
       setMentionPanelPosition(null)
       return
     }
 
-    setMentionPanelPosition(getTextareaCaretPosition(textarea, activeMention.end))
-  }, [activeMention])
+    setMentionPanelPosition(getTextareaCaretPosition(textarea, visibleMention.end))
+  }, [visibleMention])
 
   useLayoutEffect(() => {
-    if (!activeMention) {
+    if (!visibleMention) {
       return
     }
 
@@ -344,10 +343,10 @@ export function RefinedRichPostEditor({
     return () => {
       window.cancelAnimationFrame(frameId)
     }
-  }, [activeMention, syncMentionPanelPosition, value])
+  }, [syncMentionPanelPosition, value, visibleMention])
 
   useEffect(() => {
-    if (!activeMention) {
+    if (!visibleMention) {
       return
     }
 
@@ -377,7 +376,7 @@ export function RefinedRichPostEditor({
       window.removeEventListener("scroll", handleViewportChange, true)
       document.removeEventListener("pointerdown", handlePointerDown)
     }
-  }, [activeMention, closeMentionPanel, syncMentionPanelPosition, textareaRef])
+  }, [closeMentionPanel, syncMentionPanelPosition, textareaRef, visibleMention])
 
   const toolbarApi = useMemo<AddonEditorToolbarApi>(() => ({
     focus: () => {
@@ -423,7 +422,7 @@ export function RefinedRichPostEditor({
   }), [commands.toolbarActions, onChange, selectionState, value])
 
   const editorShell = (
-    <div className={viewState.isFullscreen ? "fixed inset-0 z-[120] bg-black/45 p-4 md:p-6" : ""}>
+    <div data-markdown-editor-fullscreen={viewState.isFullscreen ? "true" : undefined} className={viewState.isFullscreen ? "fixed inset-0 z-[215] bg-black/45 p-4 md:p-6" : ""}>
       <div className={viewState.isFullscreen ? "flex h-full w-full items-center justify-center" : ""}>
         <div
           className={cn(
@@ -475,6 +474,7 @@ export function RefinedRichPostEditor({
               context={context}
               visible={viewState.activeTab === "write" || viewState.activeTab === "live-preview"}
               disabled={disabled}
+              toolbarSettings={toolbarSettings}
               toolbarItems={toolbarItems}
               toolbarApi={toolbarApi}
               selectionStore={selectionStore}
@@ -533,18 +533,26 @@ export function RefinedRichPostEditor({
   return (
     <>
       {viewState.isFullscreen && isClient
-        ? createPortal(editorShell, document.body)
+        ? renderFullscreenInDialogPortal
+          ? createPortal(
+              <DialogPrimitive.Portal>
+                {editorShell}
+              </DialogPrimitive.Portal>,
+              document.body,
+            )
+          : createPortal(editorShell, document.body)
         : editorShell}
       <MarkdownEditorHelpDialog
         open={panels.helpDialog.open}
         onClose={panels.helpDialog.closeDialog}
         platform={shortcutPlatform}
         markdownEmojiMap={markdownEmojiMap}
+        inFullscreenEditor={viewState.isFullscreen}
       />
       {isClient ? createPortal(
         <AiMentionPanel
-          open={Boolean(activeMention)}
-          query={activeMention?.query ?? ""}
+          open={Boolean(visibleMention)}
+          query={visibleMention?.query ?? ""}
           position={mentionPanelPosition}
           activeIndex={mentionActiveIndex}
           onActiveIndexChange={setMentionActiveIndex}
@@ -556,6 +564,7 @@ export function RefinedRichPostEditor({
       ) : null}
       <Base64Dialog
         open={panels.base64Dialog.open}
+        inFullscreenEditor={viewState.isFullscreen}
         value={panels.base64Dialog.value}
         preview={panels.base64Dialog.preview}
         mode={panels.base64Dialog.mode}
@@ -574,6 +583,7 @@ export function RefinedRichPostEditor({
       <FloatingSelectionToolbar
         visible={!disabled && (viewState.activeTab === "write" || viewState.activeTab === "live-preview")}
         isClient={isClient}
+        isFullscreen={viewState.isFullscreen}
         textareaRef={textareaRef}
         selectionStore={selectionStore}
         platform={shortcutPlatform}
@@ -652,10 +662,7 @@ export function RefinedRichPostEditor({
         panelRef={panels.emojiPanel.panelRef}
         markdownEmojiMap={markdownEmojiMap}
         onClose={panels.emojiPanel.close}
-        onSelect={(shortcode) => {
-          commands.handleEmojiSelect(shortcode)
-          panels.emojiPanel.close()
-        }}
+        onSelect={commands.handleEmojiSelect}
       />
       <ImageInsertPanel
         open={panels.imagePanel.open}

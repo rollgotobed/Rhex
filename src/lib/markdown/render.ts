@@ -16,11 +16,12 @@ import { renderMarkdownEmojiHtml, type MarkdownEmojiItem } from "@/lib/markdown-
 import { isSupportedMarkdownEmbedSrc, normalizeMarkdownMediaSrc } from "@/lib/markdown/media"
 import { escapeHtml } from "@/lib/markdown/shared"
 import { renderPostCardEmbedHtml } from "@/lib/post-card-embed"
+import type { PostLinkDisplayMode } from "@/lib/site-settings"
 
 interface MarkdownHeadingToken {
   tag: string
   content?: string
-  attrs?: Array<[string, string]>
+  attrs?: MarkdownTokenAttrs
 }
 
 const CALLOUT_TYPES = ["info", "tip", "warning", "danger", "success"] as const
@@ -45,9 +46,11 @@ const HTML_CODE_BLOCK_LANGUAGE_ALIASES = new Set(["html", "htm"])
 const LINK_CANDIDATE_PATH_CHARS = "A-Za-z0-9\\p{L}\\p{N}\\p{M}\\-._~/?#\\[\\]@!$&*+,;=%"
 const LINK_CANDIDATE_PATH_SEGMENT = `[/?#][${LINK_CANDIDATE_PATH_CHARS}]*`
 const LINK_CANDIDATE_PATTERN = new RegExp(
-  `https?:\\/\\/[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\\d{1,5})?(?:${LINK_CANDIDATE_PATH_SEGMENT})?|(?:www\\.)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+(?::\\d{1,5})?(?:${LINK_CANDIDATE_PATH_SEGMENT})?`,
+  `https?:\\/\\/[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\\d{1,5})?(?:${LINK_CANDIDATE_PATH_SEGMENT})?`,
   "giu",
 )
+
+export const MARKDOWN_RENDER_OUTPUT_VERSION = "raw-html-sanitize-2026-07-10-multiline-safe"
 
 type CalloutType = (typeof CALLOUT_TYPES)[number]
 const MARKDOWN_RENDERER_CACHE_LIMIT = 8
@@ -57,17 +60,24 @@ interface MarkdownRenderEnv {
   __usedHeadingSlugs?: Map<string, number>
 }
 
+interface MarkdownRenderOptions {
+  postLinkDisplayMode?: PostLinkDisplayMode
+}
+
 interface EscapedHtmlPlaceholder {
   marker: string
   html: string
 }
+
+type MarkdownTokenAttrTuple = [string, string]
+type MarkdownTokenAttrs = MarkdownTokenAttrTuple[] | Record<string, unknown>
 
 interface MarkdownToken {
   type: string
   tag: string
   nesting: number
   content: string
-  attrs: Array<[string, string]> | null
+  attrs: MarkdownTokenAttrs | null
   markup: string
   info: string
   level: number
@@ -92,6 +102,7 @@ interface LinkifyMatch {
 
 interface LinkifyLike {
   match(input: string): LinkifyMatch[] | null
+  set(options: { fuzzyLink?: boolean; fuzzyEmail?: boolean; fuzzyIP?: boolean }): LinkifyLike
 }
 
 interface MarkdownItWithLinkifyCore extends MarkdownIt {
@@ -129,14 +140,161 @@ function createTextToken(Token: MarkdownTokenConstructor, content: string, level
   return token
 }
 
+function normalizeMarkdownTokenAttrs(attrs: MarkdownTokenAttrs | null | undefined): MarkdownTokenAttrTuple[] | null {
+  if (!attrs) {
+    return null
+  }
+
+  const nextAttrs: MarkdownTokenAttrTuple[] = []
+
+  if (Array.isArray(attrs)) {
+    for (const item of attrs) {
+      if (!Array.isArray(item) || item.length < 2 || typeof item[0] !== "string") {
+        continue
+      }
+
+      nextAttrs.push([item[0], String(item[1] ?? "")])
+    }
+  } else {
+    for (const [name, value] of Object.entries(attrs)) {
+      nextAttrs.push([name, String(value ?? "")])
+    }
+  }
+
+  return nextAttrs.length > 0 ? nextAttrs : null
+}
+
 function cloneMarkdownToken(Token: MarkdownTokenConstructor, token: MarkdownToken) {
   const nextToken = new Token(token.type, token.tag, token.nesting)
   nextToken.content = token.content
-  nextToken.attrs = token.attrs ? token.attrs.map(([name, value]) => [name, value]) : null
+  nextToken.attrs = normalizeMarkdownTokenAttrs(token.attrs)
   nextToken.markup = token.markup
   nextToken.info = token.info
   nextToken.level = token.level
+  nextToken.children = token.children ? token.children.map((child) => cloneMarkdownToken(Token, child)) : null
   return nextToken
+}
+
+function createParagraphToken(Token: MarkdownTokenConstructor, nesting: 1 | -1, level: number) {
+  const token = new Token(nesting === 1 ? "paragraph_open" : "paragraph_close", "p", nesting)
+  token.level = level
+  return token
+}
+
+function createInlineToken(Token: MarkdownTokenConstructor, children: MarkdownToken[], level: number) {
+  const token = new Token("inline", "", 0)
+  token.children = children
+  token.content = children.map((child) => child.content).join("")
+  token.level = level
+  return token
+}
+
+function trimTextTokenEdges(Token: MarkdownTokenConstructor, tokens: MarkdownToken[]) {
+  const nextTokens = tokens.map((token) => cloneMarkdownToken(Token, token))
+
+  for (const token of nextTokens) {
+    if (token.type === "text") {
+      token.content = token.content.replace(/^\s+/, "")
+      break
+    }
+  }
+
+  for (let index = nextTokens.length - 1; index >= 0; index -= 1) {
+    const token = nextTokens[index]
+    if (token?.type === "text") {
+      token.content = token.content.replace(/\s+$/, "")
+      break
+    }
+  }
+
+  return nextTokens.filter((token) => token.type !== "text" || token.content.length > 0)
+}
+
+function isImageToken(token: MarkdownToken | undefined) {
+  return token?.type === "image"
+}
+
+function isLinkedImageTokenSequence(tokens: MarkdownToken[], index: number) {
+  return (
+    tokens[index]?.type === "link_open"
+    && tokens[index + 1]?.type === "image"
+    && tokens[index + 2]?.type === "link_close"
+  )
+}
+
+function splitInlineChildrenByImage(Token: MarkdownTokenConstructor, children: MarkdownToken[]) {
+  const segments: MarkdownToken[][] = []
+  let currentSegment: MarkdownToken[] = []
+  let hasImageSegment = false
+
+  function pushCurrentSegment() {
+    const trimmedSegment = trimTextTokenEdges(Token, currentSegment)
+    if (trimmedSegment.length > 0) {
+      segments.push(trimmedSegment)
+    }
+    currentSegment = []
+  }
+
+  for (let index = 0; index < children.length; index += 1) {
+    if (isLinkedImageTokenSequence(children, index)) {
+      pushCurrentSegment()
+      segments.push([
+        cloneMarkdownToken(Token, children[index]),
+        cloneMarkdownToken(Token, children[index + 1]),
+        cloneMarkdownToken(Token, children[index + 2]),
+      ])
+      hasImageSegment = true
+      index += 2
+      continue
+    }
+
+    const child = children[index]
+    if (isImageToken(child)) {
+      pushCurrentSegment()
+      segments.push([cloneMarkdownToken(Token, child)])
+      hasImageSegment = true
+      continue
+    }
+
+    currentSegment.push(child)
+  }
+
+  pushCurrentSegment()
+
+  return hasImageSegment && segments.length > 1 ? segments : null
+}
+
+function splitMixedImageParagraphs(markdown: MarkdownItWithLinkifyCore) {
+  markdown.core.ruler.after("inline", "split_mixed_image_paragraphs", (state) => {
+    for (let index = 0; index < state.tokens.length - 2; index += 1) {
+      const paragraphOpenToken = state.tokens[index]
+      const inlineToken = state.tokens[index + 1]
+      const paragraphCloseToken = state.tokens[index + 2]
+
+      if (
+        paragraphOpenToken?.type !== "paragraph_open"
+        || inlineToken?.type !== "inline"
+        || paragraphCloseToken?.type !== "paragraph_close"
+        || !inlineToken.children?.length
+      ) {
+        continue
+      }
+
+      const segments = splitInlineChildrenByImage(state.Token, inlineToken.children)
+      if (!segments) {
+        continue
+      }
+
+      const replacement = segments.flatMap((segment) => [
+        createParagraphToken(state.Token, 1, paragraphOpenToken.level),
+        createInlineToken(state.Token, segment, inlineToken.level),
+        createParagraphToken(state.Token, -1, paragraphCloseToken.level),
+      ])
+
+      state.tokens.splice(index, 3, ...replacement)
+      index += replacement.length - 1
+    }
+  })
 }
 
 function trimAutoLinkCandidate(input: string) {
@@ -371,8 +529,8 @@ function fixCjkAutoLinkBoundaries(markdown: MarkdownItWithLinkifyCore) {
   })
 }
 
-function upsertAttribute(attrs: Array<[string, string]> | undefined, name: string, value: string) {
-  const nextAttrs = [...(attrs ?? [])]
+function upsertAttribute(attrs: MarkdownTokenAttrs | null | undefined, name: string, value: string) {
+  const nextAttrs = normalizeMarkdownTokenAttrs(attrs) ?? []
   const index = nextAttrs.findIndex(([attrName]) => attrName === name)
 
   if (index >= 0) {
@@ -759,67 +917,113 @@ function restoreEscapedHtmlPlaceholders(html: string, placeholders: EscapedHtmlP
   )
 }
 
-function sanitizeMarkdownHtmlLine(line: string, placeholders: EscapedHtmlPlaceholder[]) {
-  return line.replace(/<(\/)?([a-zA-Z][\w-]*)([^>]*)>/g, (raw, closingSlash: string | undefined, rawTagName: string, rawAttributes: string) => {
-    const tagName = rawTagName.toLowerCase()
+function sanitizeMarkdownHtmlTag(raw: string, placeholders: EscapedHtmlPlaceholder[]) {
+  const match = raw.match(/^<(\/)?([a-zA-Z][\w-]*)([\s\S]*?)>$/)
+  if (!match) {
+    return createEscapedHtmlPlaceholder(raw, placeholders)
+  }
 
-    if (closingSlash) {
-      if (tagName === "center" || tagName === "p" || tagName === "u" || ALLOWED_MARKDOWN_HTML_INLINE_TAGS.has(tagName)) {
-        return `</${tagName}>`
-      }
-      return createEscapedHtmlPlaceholder(raw, placeholders)
+  const [, closingSlash, rawTagName, rawAttributes] = match
+  const tagName = rawTagName.toLowerCase()
+  const attributes = rawAttributes ?? ""
+
+  if (closingSlash) {
+    if (
+      attributes.trim().length === 0
+      && (tagName === "center" || tagName === "p" || tagName === "u" || ALLOWED_MARKDOWN_HTML_INLINE_TAGS.has(tagName))
+    ) {
+      return `</${tagName}>`
     }
 
-    if (tagName === "center") {
-      return "<center>"
-    }
+    return createEscapedHtmlPlaceholder(raw, placeholders)
+  }
 
-    if (tagName === "u") {
-      return "<u>"
-    }
+  if (tagName === "center" || tagName === "u" || (ALLOWED_MARKDOWN_HTML_INLINE_TAGS.has(tagName) && tagName !== "span")) {
+    return attributes.trim().length === 0
+      ? `<${tagName}>`
+      : createEscapedHtmlPlaceholder(raw, placeholders)
+  }
 
-    if (tagName === "span") {
-      const classMatch = rawAttributes.match(/\bclass\s*=\s*(["'])([^"']+)\1/i)
-      const className = classMatch?.[2]?.trim()
-      if (className === "md-wavy") {
-        return '<span class="md-wavy">'
-      }
-      return createEscapedHtmlPlaceholder(raw, placeholders)
-    }
+  if (tagName === "span") {
+    const classMatch = attributes.match(/^\s+class\s*=\s*(["'])md-wavy\1\s*$/i)
+    return classMatch
+      ? '<span class="md-wavy">'
+      : createEscapedHtmlPlaceholder(raw, placeholders)
+  }
 
-    if (ALLOWED_MARKDOWN_HTML_INLINE_TAGS.has(tagName)) {
-      return `<${tagName}>`
-    }
-
-    if (tagName !== "p") {
-      return createEscapedHtmlPlaceholder(raw, placeholders)
-    }
-
-    const alignMatch = rawAttributes.match(/\balign\s*=\s*(["']?)(left|center|right|justify)\1/i)
+  if (tagName === "p") {
+    const alignMatch = attributes.match(/^\s+align\s*=\s*(["']?)(left|center|right|justify)\1\s*$/i)
     const alignment = alignMatch?.[2]?.toLowerCase()
-    if (!alignment || !ALLOWED_MARKDOWN_HTML_ALIGNMENTS.has(alignment)) {
-      return createEscapedHtmlPlaceholder(raw, placeholders)
+    if (alignment && ALLOWED_MARKDOWN_HTML_ALIGNMENTS.has(alignment)) {
+      return `<p align="${alignment}">`
+    }
+  }
+
+  return createEscapedHtmlPlaceholder(raw, placeholders)
+}
+
+function sanitizeMarkdownHtmlFragment(input: string, placeholders: EscapedHtmlPlaceholder[]) {
+  let output = ""
+  let cursor = 0
+
+  while (cursor < input.length) {
+    const tagStart = input.indexOf("<", cursor)
+    if (tagStart === -1) {
+      output += input.slice(cursor)
+      break
     }
 
-    return `<p align="${alignment}">`
-  })
+    output += input.slice(cursor, tagStart)
+    const tagEnd = input.indexOf(">", tagStart + 1)
+    if (tagEnd === -1) {
+      output += createEscapedHtmlPlaceholder("<", placeholders)
+      cursor = tagStart + 1
+      continue
+    }
+
+    output += sanitizeMarkdownHtmlTag(input.slice(tagStart, tagEnd + 1), placeholders)
+    cursor = tagEnd + 1
+  }
+
+  return output
 }
 
 function sanitizeMarkdownInlineHtml(input: string, placeholders: EscapedHtmlPlaceholder[]) {
-  const lines = input.split("\n")
   const output: string[] = []
+  const markdownBuffer: string[] = []
   let inFence = false
 
-  for (const line of lines) {
-    if (/^\s*```/.test(line)) {
-      inFence = !inFence
+  function flushMarkdownBuffer() {
+    if (markdownBuffer.length === 0) {
+      return
+    }
+
+    output.push(sanitizeMarkdownHtmlFragment(markdownBuffer.join("\n"), placeholders))
+    markdownBuffer.length = 0
+  }
+
+  for (const line of input.split("\n")) {
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      if (!inFence) {
+        flushMarkdownBuffer()
+        inFence = true
+      } else {
+        inFence = false
+      }
+
       output.push(line)
       continue
     }
 
-    output.push(inFence ? line : sanitizeMarkdownHtmlLine(line, placeholders))
+    if (inFence) {
+      output.push(line)
+      continue
+    }
+
+    markdownBuffer.push(line)
   }
 
+  flushMarkdownBuffer()
   return output.join("\n")
 }
 
@@ -843,7 +1047,10 @@ function createMarkdownRenderer(emojiItems: MarkdownEmojiItem[]) {
       return `<pre class="md-code-block"><div class="md-code-header"><span>${safeLanguage || "text"}</span></div><code class="language-${safeLanguage}">${safeCode}</code></pre>`
     },
   })
-  fixCjkAutoLinkBoundaries(md as MarkdownItWithLinkifyCore)
+  const mdWithLinkify = md as MarkdownItWithLinkifyCore
+  mdWithLinkify.linkify.set({ fuzzyLink: false })
+  splitMixedImageParagraphs(mdWithLinkify)
+  fixCjkAutoLinkBoundaries(mdWithLinkify)
 
   md.use(markdownItAbbr)
   md.use(markdownItDeflist)
@@ -935,6 +1142,65 @@ function renderMarkdownChunk(markdown: MarkdownIt, source: string, env: Markdown
   return (markdown as MarkdownIt & { render: (input: string, renderEnv?: MarkdownRenderEnv) => string }).render(source, env)
 }
 
+function normalizeLooseOrderedBlockquoteItems(input: string) {
+  const lines = input.split("\n")
+  const output: string[] = []
+  let inFence = false
+
+  for (let index = 0; index < lines.length;) {
+    const line = lines[index]
+    const trimmed = line.trim()
+
+    if (/^(?:```|~~~)/.test(trimmed)) {
+      inFence = !inFence
+      output.push(line)
+      index += 1
+      continue
+    }
+
+    if (inFence) {
+      output.push(line)
+      index += 1
+      continue
+    }
+
+    const markerMatch = line.match(/^(\s*)(\d{1,9}[.)])\s*$/)
+    if (!markerMatch) {
+      output.push(line)
+      index += 1
+      continue
+    }
+
+    let quoteStartIndex = index + 1
+    while (quoteStartIndex < lines.length && lines[quoteStartIndex]?.trim() === "") {
+      quoteStartIndex += 1
+    }
+
+    const firstQuoteLine = lines[quoteStartIndex]
+    if (!firstQuoteLine || !/^\s*>/.test(firstQuoteLine)) {
+      output.push(line)
+      index += 1
+      continue
+    }
+
+    const [, markerIndent = "", marker = ""] = markerMatch
+    const continuationIndent = `${markerIndent}${" ".repeat(marker.length + 1)}`
+    let quoteIndex = quoteStartIndex
+
+    output.push(`${markerIndent}${marker} ${firstQuoteLine.trimStart()}`)
+    quoteIndex += 1
+
+    while (quoteIndex < lines.length && /^\s*>/.test(lines[quoteIndex] ?? "")) {
+      output.push(`${continuationIndent}${(lines[quoteIndex] ?? "").trimStart()}`)
+      quoteIndex += 1
+    }
+
+    index = quoteIndex
+  }
+
+  return output.join("\n")
+}
+
 function stripUnsafeScriptTags(html: string) {
   return html
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
@@ -956,9 +1222,9 @@ export function isImageOnlyMarkdownHtml(html: string) {
   return normalized.replace(/__MD_IMG__/g, "") === ""
 }
 
-export function renderMarkdown(input: string, emojiItems: MarkdownEmojiItem[]) {
+export function renderMarkdown(input: string, emojiItems: MarkdownEmojiItem[], options: MarkdownRenderOptions = {}) {
   const markdown = getMarkdownRenderer(emojiItems)
-  const normalizedInput = renderWavySyntax(renderRubySyntax(wrapHtmlDocumentBlocks(renderUserLinkTokens(input))))
+  const normalizedInput = normalizeLooseOrderedBlockquoteItems(renderWavySyntax(renderRubySyntax(wrapHtmlDocumentBlocks(renderUserLinkTokens(input)))))
   const escapedHtmlPlaceholders: EscapedHtmlPlaceholder[] = []
   const sanitizedInput = renderScratchMaskSyntax(sanitizeMarkdownInlineHtml(normalizedInput, escapedHtmlPlaceholders))
   const lines = sanitizedInput.split("\n")
@@ -978,7 +1244,9 @@ export function renderMarkdown(input: string, emojiItems: MarkdownEmojiItem[]) {
   }
 
   for (const line of lines) {
-    const postCardHtml = renderPostCardEmbedHtml(line.trim())
+    const postCardHtml = renderPostCardEmbedHtml(line.trim(), {
+      postLinkDisplayMode: options.postLinkDisplayMode,
+    })
     if (postCardHtml) {
       flushMarkdownBuffer()
       htmlChunks.push(postCardHtml)
@@ -1003,8 +1271,8 @@ export function renderMarkdown(input: string, emojiItems: MarkdownEmojiItem[]) {
     .replace(/<p align="left">/g, '<p align="left" class="my-3 leading-7 text-left text-foreground">')
     .replace(/<p align="center">/g, '<p align="center" class="my-3 leading-7 text-center text-foreground">')
     .replace(/<p align="right">/g, '<p align="right" class="my-3 leading-7 text-right text-foreground">')
-    .replace(/<ul>/g, '<ul class="md-list md-list-unordered">')
-    .replace(/<ol>/g, '<ol class="md-list md-list-ordered">')
+    .replace(/<ul(?!\s+class=)([^>]*)>/g, '<ul class="md-list md-list-unordered"$1>')
+    .replace(/<ol(?!\s+class=)([^>]*)>/g, '<ol class="md-list md-list-ordered"$1>')
     .replace(/<li>/g, '<li class="md-list-item">')
     .replace(/<a /g, '<a class="font-medium text-primary underline underline-offset-4 break-all" target="_blank" rel="noreferrer nofollow ugc" ')
     .replace(/<strong>/g, '<strong class="font-semibold text-foreground">')

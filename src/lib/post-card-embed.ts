@@ -1,4 +1,6 @@
 import { escapeHtml } from "@/lib/markdown/shared"
+import { getPostPath } from "@/lib/post-links"
+import type { PostLinkDisplayMode } from "@/lib/site-settings"
 
 export const POST_CARD_EMBED_PREFIX = "::post-card"
 const POST_CARD_EMBED_INLINE_PREFIX = "::post-card-inline"
@@ -189,6 +191,11 @@ export function parsePostCardEmbedToken(line: string) {
   return parsePostCardEmbedTokenWithMode(line)?.snapshot ?? null
 }
 
+export function parseInlinePostCardEmbedToken(line: string) {
+  const parsed = parsePostCardEmbedTokenWithMode(line)
+  return parsed?.inline ? parsed.snapshot : null
+}
+
 function isInlinePostCardEmbedTokenLine(line: string) {
   return parsePostCardEmbedTokenWithMode(line)?.inline ?? false
 }
@@ -336,7 +343,48 @@ function trimUrlCandidate(value: string) {
   return value.replace(/[),.;:!?，。；：！？、\]}]+$/u, "")
 }
 
-const INLINE_INTERNAL_POST_URL_PATTERN = /(^|[\s([{])((?:https?:\/\/[^\s<>"']+)|(?:\/posts\/[^\s<>"']+))/giu
+const INLINE_INTERNAL_POST_URL_MARKER_PATTERN = /https?:\/\/|\/posts\//giu
+
+function hasInternalUrlStartBoundary(value: string, startIndex: number) {
+  if (startIndex <= 0) {
+    return true
+  }
+
+  const previous = value[startIndex - 1] ?? ""
+  return !/[A-Za-z0-9@/._~%=&"'<>-]/.test(previous)
+}
+
+function isUrlCandidateTerminator(value: string) {
+  return /\s/u.test(value) || /[<>"'`,;，。；：！？、（）()[\]{}【】「」『』《》]/u.test(value)
+}
+
+function collectInternalPostUrlCandidates(line: string) {
+  const candidates: Array<{ rawUrl: string; startIndex: number }> = []
+  let consumedUntil = 0
+
+  INLINE_INTERNAL_POST_URL_MARKER_PATTERN.lastIndex = 0
+  for (const matched of line.matchAll(INLINE_INTERNAL_POST_URL_MARKER_PATTERN)) {
+    const startIndex = matched.index ?? 0
+    if (startIndex < consumedUntil || !hasInternalUrlStartBoundary(line, startIndex)) {
+      continue
+    }
+
+    let endIndex = startIndex
+    while (endIndex < line.length && !isUrlCandidateTerminator(line[endIndex] ?? "")) {
+      endIndex += 1
+    }
+
+    const rawUrl = line.slice(startIndex, endIndex)
+    if (!rawUrl) {
+      continue
+    }
+
+    candidates.push({ rawUrl, startIndex })
+    consumedUntil = endIndex
+  }
+
+  return candidates
+}
 
 export function extractInternalPostUrlsFromLine(line: string, options?: string | InternalPostUrlExtractionOptions): InternalPostUrlInlineMatch[] {
   const trimmed = line.trim()
@@ -345,12 +393,10 @@ export function extractInternalPostUrlsFromLine(line: string, options?: string |
   }
 
   const matches: InternalPostUrlInlineMatch[] = []
-  INLINE_INTERNAL_POST_URL_PATTERN.lastIndex = 0
 
-  for (const matched of line.matchAll(INLINE_INTERNAL_POST_URL_PATTERN)) {
-    const prefix = matched[1] ?? ""
-    const rawUrl = matched[2] ?? ""
-    const rawStartIndex = (matched.index ?? 0) + prefix.length
+  for (const matched of collectInternalPostUrlCandidates(line)) {
+    const rawUrl = matched.rawUrl
+    const rawStartIndex = matched.startIndex
     const url = trimUrlCandidate(rawUrl)
     const startIndex = rawStartIndex
     const endIndex = rawStartIndex + url.length
@@ -385,7 +431,94 @@ export function extractInternalPostUrlFromLine(line: string, options?: string | 
   return matched ? { routeSegment: matched.routeSegment } : null
 }
 
-export function replacePostCardEmbedTokensWithUrls(content: string) {
+export interface PostCardEmbedTokenEntry {
+  normal: string
+  inline: string
+  snapshot: EmbeddedPostCardSnapshot
+}
+
+interface PostCardEmbedLinkOptions {
+  postLinkDisplayMode?: PostLinkDisplayMode
+}
+
+export function resolvePostCardEmbedSnapshotUrl(snapshot: EmbeddedPostCardSnapshot, options: PostCardEmbedLinkOptions = {}) {
+  const mode = options.postLinkDisplayMode
+  return mode ? getPostPath({ id: snapshot.postId, slug: snapshot.slug }, { mode }) : snapshot.url
+}
+
+function buildLinePostCardEmbedResult(line: string, matches: InternalPostUrlInlineMatch[], tokenByRouteSegment: ReadonlyMap<string, PostCardEmbedTokenEntry>) {
+  const entries: PostCardEmbedTokenEntry[] = []
+  const seenPostIds = new Set<string>()
+
+  for (const matched of matches) {
+    const entry = tokenByRouteSegment.get(matched.routeSegment)
+    if (!entry || seenPostIds.has(entry.snapshot.postId)) {
+      continue
+    }
+
+    entries.push(entry)
+    seenPostIds.add(entry.snapshot.postId)
+  }
+
+  const postIds = new Set(entries.map((entry) => entry.snapshot.postId))
+  if (entries.length === 0) {
+    return { lines: [line], postIds }
+  }
+
+  if (matches.length === 1 && line.trim() === matches[0]?.url) {
+    return { lines: [entries[0]?.normal ?? line], postIds }
+  }
+
+  return {
+    lines: [line, ...entries.map((entry) => entry.inline)],
+    postIds,
+  }
+}
+
+function isInlinePostCardForPosts(line: string, postIds: ReadonlySet<string>) {
+  const snapshot = parseInlinePostCardEmbedToken(line)
+  return Boolean(snapshot && postIds.has(snapshot.postId))
+}
+
+export function applyPostCardEmbedTokensToContent(
+  content: string,
+  tokenByRouteSegment: ReadonlyMap<string, PostCardEmbedTokenEntry>,
+  options?: string | InternalPostUrlExtractionOptions,
+) {
+  if (tokenByRouteSegment.size === 0) {
+    return content
+  }
+
+  const lines = content.replace(/\r\n/g, "\n").split("\n")
+  const outputLines: string[] = []
+  let inFence = false
+
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex] ?? ""
+    const trimmed = line.trim()
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence
+      outputLines.push(line)
+      continue
+    }
+
+    if (inFence) {
+      outputLines.push(line)
+      continue
+    }
+
+    const result = buildLinePostCardEmbedResult(line, extractInternalPostUrlsFromLine(line, options), tokenByRouteSegment)
+    outputLines.push(...result.lines)
+
+    while (result.postIds.size > 0 && lineIndex + 1 < lines.length && isInlinePostCardForPosts((lines[lineIndex + 1] ?? "").trim(), result.postIds)) {
+      lineIndex += 1
+    }
+  }
+
+  return outputLines.join("\n")
+}
+
+export function replacePostCardEmbedTokensWithUrls(content: string, options: PostCardEmbedLinkOptions = {}) {
   const lines: string[] = []
   for (const line of content
     .replace(/\r\n/g, "\n")
@@ -397,7 +530,7 @@ export function replacePostCardEmbedTokensWithUrls(content: string) {
     }
 
     if (!isInlinePostCardEmbedTokenLine(line)) {
-      lines.push(snapshot.url)
+      lines.push(resolvePostCardEmbedSnapshotUrl(snapshot, options))
     }
   }
 
@@ -501,7 +634,7 @@ function renderMetric(type: "comment" | "view" | "like", value: number, label: s
   return `<span class="inline-flex items-center gap-1 whitespace-nowrap" aria-label="${escapeHtml(`${label} ${formatted}`)}">${renderMetricIcon(type)}<span>${formatted}</span></span>`
 }
 
-export function renderPostCardEmbedHtml(line: string) {
+export function renderPostCardEmbedHtml(line: string, options: PostCardEmbedLinkOptions = {}) {
   const snapshot = parsePostCardEmbedTokenWithMode(line)?.snapshot ?? null
   if (!snapshot) {
     return null
@@ -509,7 +642,7 @@ export function renderPostCardEmbedHtml(line: string) {
 
   const title = escapeHtml(snapshot.title)
   const authorName = escapeHtml(snapshot.authorName)
-  const url = escapeHtml(snapshot.url)
+  const url = escapeHtml(resolvePostCardEmbedSnapshotUrl(snapshot, options))
   const publishedAt = snapshot.publishedAt ? escapeHtml(formatPublishedAt(snapshot.publishedAt)) : ""
 
   return [

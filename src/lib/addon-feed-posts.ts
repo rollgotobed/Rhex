@@ -17,7 +17,7 @@ import { getPublicPostContentText } from "@/lib/post-content"
 import { resolvePostHeatStyle } from "@/lib/post-heat"
 import { resolvePostListPreviewMedia } from "@/lib/post-list-media"
 import { buildPostListPreviewContent } from "@/lib/post-list-preview-content"
-import { getPostTypeLabel, PUBLIC_READABLE_POST_STATUSES } from "@/lib/post-types"
+import { getPostStatusLabel, getPostTypeLabel } from "@/lib/post-types"
 import { parsePostRewardPoolConfigFromContent } from "@/lib/post-red-packets"
 import type { SitePostItem } from "@/lib/posts"
 import { getSiteSettings } from "@/lib/site-settings"
@@ -33,6 +33,7 @@ type FeedHeatSettings = Pick<
   | "heatStageThresholds"
   | "heatStageColors"
   | "markdownEmojiMap"
+  | "postLinkDisplayMode"
 >
 
 interface AddonFeedHookInput {
@@ -104,7 +105,7 @@ async function resolveHookedFeedPosts(
 
   const queried = await queryAddonPosts({
     ids: uniquePostIds,
-    statuses: [...PUBLIC_READABLE_POST_STATUSES],
+    statuses: ["NORMAL", "LOCKED", "PENDING", "OFFLINE"],
     includeTotal: false,
     limit: uniquePostIds.length,
   })
@@ -176,10 +177,13 @@ export async function buildHookedFeedDisplayItems(input: {
       contentMarkdown,
       previewMedia,
       markdownEmojiMap: input.settings.markdownEmojiMap,
+      postLinkDisplayMode: input.settings.postLinkDisplayMode,
     })
     const rewardConfig = parsePostRewardPoolConfigFromContent(post.content)
     const publishedAtRaw = resolveAddonPostDate(post.publishedAt, post.createdAt) ?? post.createdAt
+    const activityAtRaw = resolveAddonPostDate(post.activityAt, post.lastCommentedAt ?? publishedAtRaw) ?? publishedAtRaw
     const lastRepliedAtRaw = resolveAddonPostDate(post.lastCommentedAt, post.publishedAt ?? post.createdAt) ?? publishedAtRaw
+    const useActivityTime = input.sort === "latest" || input.sort === "following" || input.sort === "featured"
     const commentHeat = resolvePostHeatStyle({
       views: post.viewCount,
       comments: post.commentCount,
@@ -202,6 +206,9 @@ export async function buildHookedFeedDisplayItems(input: {
       title: post.title,
       type: post.type,
       typeLabel: legacy?.typeLabel ?? getPostTypeLabel(post.type),
+      status: post.status,
+      statusLabel: legacy?.statusLabel ?? getPostStatusLabel(post.status),
+      reviewNote: legacy?.reviewNote ?? post.reviewNote ?? null,
       pinScope: post.pinScope,
       pinLabel: getFeedPinLabel(post.pinScope),
       hasRedPacket: legacy?.hasRedPacket ?? Boolean(rewardConfig),
@@ -215,6 +222,7 @@ export async function buildHookedFeedDisplayItems(input: {
       boardIcon: legacy?.boardIcon ?? post.board.iconPath ?? "💬",
       authorName: legacy?.authorName ?? post.author.displayName,
       authorUsername: legacy?.authorUsername ?? post.author.username,
+      authorPublicUid: legacy?.authorPublicUid,
       authorAvatarPath: legacy ? legacy.authorAvatarPath : post.author.avatarPath,
       authorStatus: legacy?.authorStatus ?? post.author.status,
       authorIsVip,
@@ -222,8 +230,8 @@ export async function buildHookedFeedDisplayItems(input: {
       authorNameClassName: getVipNameClass(authorIsVip, authorVipLevel, { emphasize: true }),
       metaPrimary: input.sort === "new"
         ? formatRelativeTime(publishedAtRaw)
-        : formatRelativeTime(lastRepliedAtRaw),
-      metaPrimaryRaw: input.sort === "new" ? publishedAtRaw : lastRepliedAtRaw,
+        : formatRelativeTime(useActivityTime ? activityAtRaw : lastRepliedAtRaw),
+      metaPrimaryRaw: input.sort === "new" ? publishedAtRaw : (useActivityTime ? activityAtRaw : lastRepliedAtRaw),
       metaSecondary: (
         input.sort === "latest"
         || input.sort === "new"
@@ -297,6 +305,7 @@ export async function buildHookedPostStreamDisplayItems(input: {
       contentMarkdown,
       previewMedia,
       markdownEmojiMap: input.settings.markdownEmojiMap,
+      postLinkDisplayMode: input.settings.postLinkDisplayMode,
     })
     const rewardConfig = parsePostRewardPoolConfigFromContent(post.content)
     const publishedAtRaw = resolveAddonPostDate(post.publishedAt, post.createdAt) ?? post.createdAt
@@ -327,6 +336,9 @@ export async function buildHookedPostStreamDisplayItems(input: {
       previewMedia,
       type: post.type,
       typeLabel: legacy?.typeLabel ?? getPostTypeLabel(post.type),
+      status: post.status,
+      statusLabel: legacy?.statusLabel ?? getPostStatusLabel(post.status),
+      reviewNote: legacy?.reviewNote ?? post.reviewNote ?? null,
       pinScope: post.pinScope,
       pinLabel: getVisiblePinLabel(post.pinScope, input.visiblePinScopes),
       hasRedPacket: legacy?.hasRedPacket ?? Boolean(rewardConfig),
@@ -340,6 +352,7 @@ export async function buildHookedPostStreamDisplayItems(input: {
       boardIcon: legacy?.boardIcon ?? post.board.iconPath ?? "💬",
       authorName: legacy?.author ?? post.author.displayName,
       authorUsername: legacy?.authorUsername ?? post.author.username,
+      authorPublicUid: legacy?.authorPublicUid,
       authorAvatarPath: legacy ? legacy.authorAvatarPath : post.author.avatarPath,
       authorStatus: legacy?.authorStatus ?? post.author.status,
       authorIsVip,

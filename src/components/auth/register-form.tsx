@@ -46,6 +46,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { collectAddonAuthFieldsFromFormData } from "@/lib/addon-auth-fields"
 import type { AddonExternalAuthEntry } from "@/lib/addon-external-auth-providers"
+import { buildLoginHrefWithRedirect, normalizeAuthRedirectTarget } from "@/lib/auth-redirect"
 import { isEmailInWhitelist } from "@/lib/email"
 import { validatePasswordPolicy } from "@/lib/password-policy"
 import type { SiteSettingsData } from "@/lib/site-settings"
@@ -93,6 +94,12 @@ function getNicknameValidationMessage(value: string, settings: SiteSettingsData)
   return matchedWord ? `昵称包含敏感词：${matchedWord}` : ""
 }
 
+function withRegisterSuccessToast(target: string) {
+  const url = new URL(target, window.location.origin)
+  url.searchParams.set("rhexToast", "register-success")
+  return `${url.pathname}${url.search}${url.hash}`
+}
+
 interface RegisterFormProps {
   settings: SiteSettingsData
   addonBeforeFields?: ReactNode
@@ -112,6 +119,7 @@ export function RegisterForm({
   const searchParams = useSearchParams()
   const initialInviterUsername = searchParams.get("invite") ?? searchParams.get("inviter") ?? ""
   const initialInviteCode = (searchParams.get("code") ?? "").toUpperCase()
+  const redirectTarget = normalizeAuthRedirectTarget(searchParams.get("redirect"), "/")
   const [username, setUsername] = useState("")
   const [nickname, setNickname] = useState("")
   const [password, setPassword] = useState("")
@@ -363,10 +371,13 @@ export function RegisterForm({
     }
 
     const autoLogin = Boolean(result.data?.autoLogin)
-    const successMessage = result.message ?? (autoLogin ? "注册成功，正在跳转到首页…" : "注册成功，请前往登录页登录")
-    toast.success(successMessage, "注册成功")
 
-    router.replace(autoLogin ? "/" : "/login")
+    if (autoLogin) {
+      window.location.replace(withRegisterSuccessToast(redirectTarget))
+      return
+    }
+
+    router.replace(withRegisterSuccessToast(buildLoginHrefWithRedirect(redirectTarget)))
     router.refresh()
     setLoading(false)
   }
@@ -450,6 +461,7 @@ export function RegisterForm({
             <InputGroupAddon align="inline-end">
               <InputGroupButton
                 type="button"
+                tabIndex={-1}
                 aria-label={showPassword ? "隐藏密码" : "显示密码"}
                 onClick={() => setShowPassword((current) => !current)}
               >
@@ -481,6 +493,7 @@ export function RegisterForm({
             <InputGroupAddon align="inline-end">
               <InputGroupButton
                 type="button"
+                tabIndex={-1}
                 aria-label={showConfirmPassword ? "隐藏确认密码" : "显示确认密码"}
                 onClick={() => setShowConfirmPassword((current) => !current)}
               >

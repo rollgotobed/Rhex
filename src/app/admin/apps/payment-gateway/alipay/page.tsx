@@ -4,7 +4,7 @@ import { redirect } from "next/navigation"
 import { AdminModuleSearch } from "@/components/admin/admin-module-search"
 import { AdminShell } from "@/components/admin/admin-shell"
 import { PaymentGatewayAlipayAdminPage } from "@/components/admin/payment-gateway-alipay-admin-page"
-import { requireAdminUser } from "@/lib/admin"
+import { getAdminActorPermissionState } from "@/lib/admin-page-auth"
 import { getPaymentGatewayAdminData } from "@/lib/payment-gateway"
 import { getSiteSettings } from "@/lib/site-settings"
 
@@ -17,10 +17,14 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function PaymentGatewayAlipayAdminRoute() {
-  const admin = await requireAdminUser()
-  if (!admin) {
+  const auth = await getAdminActorPermissionState("admin.apps.manage")
+  if (!auth.actor) {
     redirect("/login?redirect=/admin/apps/payment-gateway/alipay")
   }
+  if (!auth.authorized) {
+    redirect("/admin")
+  }
+  const { actor: admin, tier: adminTier } = auth
 
   const initialData = await getPaymentGatewayAdminData()
 
@@ -28,6 +32,9 @@ export default async function PaymentGatewayAlipayAdminRoute() {
     <AdminShell
       currentKey="apps"
       adminName={admin.nickname ?? admin.username}
+      adminRole={admin.role}
+      adminTier={adminTier}
+      effectivePermissions={auth.effectivePermissions}
       headerDescription="单独维护支付宝接口自身的 AppId、沙箱环境、签名模式、公钥或证书，以及所有敏感密钥内容。"
       headerSearch={
         <div className="space-y-3">
@@ -36,7 +43,7 @@ export default async function PaymentGatewayAlipayAdminRoute() {
       }
       breadcrumbs={[
         { label: "后台控制台", href: "/admin" },
-        { label: "应用中心", href: "/admin/apps" },
+        { label: "内置应用", href: "/admin/apps" },
         { label: "支付网关", href: "/admin/apps/payment-gateway" },
         { label: "支付宝接口" },
       ]}

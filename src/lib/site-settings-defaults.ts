@@ -2,6 +2,7 @@ import { DEFAULT_FOOTER_LINKS } from "@/lib/shared/config-parsers"
 import { DEFAULT_SITE_HEADER_APP_LINKS } from "@/lib/site-header-app-links"
 import { DEFAULT_MESSAGE_PROMPT_AUDIO_PATH } from "@/lib/message-prompt-audio"
 import { DEFAULT_GOD_COMMENT_AUTO_LIKE_THRESHOLD } from "@/lib/god-comment-settings"
+import { DEFAULT_EDITOR_TOOLBAR_ORDER } from "@/lib/editor-toolbar-settings"
 
 const defaultFooterCopyrightText = `Rhex 论坛系统 ${new Date().getFullYear()}`
 
@@ -119,6 +120,12 @@ export const defaultSiteSettingsCreateInput = {
         sessionIpMismatchLogoutEnabled: true,
         loginIpChangeEmailAlertEnabled: false,
         passwordChangeRequireEmailVerification: false,
+        oauthServerEnabled: false,
+        oauthClientApplicationEnabled: false,
+        paymentApplicationEnabled: false,
+        paymentPlatformFeePercent: 0,
+        oauthAccessTokenTtlMinutes: 60,
+        oauthRefreshTokenTtlDays: 30,
       },
       checkInStreak: {
         enabled: true,
@@ -140,7 +147,22 @@ export const defaultSiteSettingsCreateInput = {
       },
       imageWatermark: {
         enabled: false,
+        textEnabled: true,
         text: "",
+        textPosition: "BOTTOM_RIGHT",
+        textTiled: false,
+        textOpacity: 22,
+        textFontSize: 24,
+        textFontFamily: "",
+        textMargin: 24,
+        textColor: "#FFFFFF",
+        logoEnabled: true,
+        logoPath: "",
+        logoPosition: "BOTTOM_LEFT",
+        logoTiled: false,
+        logoOpacity: 22,
+        logoMargin: 24,
+        logoScalePercent: 16,
         position: "BOTTOM_RIGHT",
         tiled: false,
         opacity: 22,
@@ -181,12 +203,19 @@ export const defaultSiteSettingsCreateInput = {
       },
       smsProvider: {
         enabled: false,
+        provider: "aliyun",
         captchaMode: "OFF",
         aliyunEndpoint: "dysmsapi.aliyuncs.com",
         aliyunRegionId: "cn-hangzhou",
         aliyunSignName: "",
         aliyunTemplateCode: "",
         aliyunCodeParamName: "code",
+        tencentRegion: "ap-guangzhou",
+        tencentEndpoint: "sms.tencentcloudapi.com",
+        tencentSmsSdkAppId: "",
+        tencentSignName: "",
+        tencentTemplateId: "",
+        tencentTemplateParamKeys: ["code"],
       },
       emailBusinessSwitches: {
         registerVerification: true,
@@ -200,6 +229,9 @@ export const defaultSiteSettingsCreateInput = {
         addon: true,
       },
       leftSidebarDisplay: {
+        mode: "DEFAULT",
+      },
+      leftSidebarNavigation: {
         mode: "DEFAULT",
       },
       leftSidebarHome: {
@@ -220,6 +252,8 @@ export const defaultSiteSettingsCreateInput = {
         imageUploadEnabled: false,
         fileUploadEnabled: false,
         promptAudioPath: DEFAULT_MESSAGE_PROMPT_AUDIO_PATH,
+        realtimeEnabled: true,
+        realtimeHeartbeatSeconds: 15,
       },
       siteChat: {
         enabled: false,
@@ -228,6 +262,10 @@ export const defaultSiteSettingsCreateInput = {
         guestCanView: true,
         initialVisibleReplies: 10,
         loadMode: "PAGINATION",
+      },
+      editorToolbar: {
+        order: DEFAULT_EDITOR_TOOLBAR_ORDER,
+        hidden: [],
       },
     },
   }),

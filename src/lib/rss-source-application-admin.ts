@@ -1,11 +1,21 @@
 import { prisma } from "@/db/client"
 import { resolvePagination } from "@/db/helpers"
 import { RssSourceApplicationStatus, type Prisma } from "@/db/types"
+import { ensureAdminActorPermission } from "@/lib/admin-scope-permissions"
 import { apiError } from "@/lib/api-route"
+import { requireSiteAdminActor } from "@/lib/moderator-permissions"
 import { normalizePageSize, normalizePositiveInteger, normalizeText, normalizeTrimmedText } from "@/lib/shared/normalizers"
 
 const RSS_SOURCE_APPLICATION_PAGE_SIZE_OPTIONS = [20, 50, 100] as const
 const RSS_SOURCE_APPLICATION_DEFAULT_PAGE_SIZE = 20
+
+async function ensureCanManageRssSourceApplications() {
+  await ensureAdminActorPermission(
+    await requireSiteAdminActor(),
+    "admin.apps.manage",
+    "无权限管理 RSS 收录申请",
+  )
+}
 
 export interface RssSourceApplicationAdminListItem {
   id: string
@@ -15,6 +25,7 @@ export interface RssSourceApplicationAdminListItem {
   siteName: string
   description: string | null
   feedUrl: string
+  logoPath: string | null
   status: string
   reviewNote: string | null
   reviewerName: string | null
@@ -92,6 +103,7 @@ function mapApplicationItem(record: Awaited<ReturnType<typeof listApplicationsPa
     siteName: record.siteName,
     description: record.description ?? null,
     feedUrl: record.feedUrl,
+    logoPath: record.logoPath ?? null,
     status: record.status,
     reviewNote: record.reviewNote ?? null,
     reviewerName: record.reviewer ? (record.reviewer.nickname ?? record.reviewer.username) : null,
@@ -132,6 +144,7 @@ function listApplicationsPage(where: Prisma.RssSourceApplicationWhereInput, skip
       siteName: true,
       description: true,
       feedUrl: true,
+      logoPath: true,
       status: true,
       reviewNote: true,
       reviewedAt: true,
@@ -160,6 +173,8 @@ function normalizeReviewNote(value: unknown) {
 }
 
 export async function getRssSourceApplicationAdminPageData(query: RssSourceApplicationAdminQuery = {}): Promise<RssSourceApplicationAdminPageData> {
+  await ensureCanManageRssSourceApplications()
+
   const normalized = {
     keyword: normalizeTrimmedText(query.keyword, 100),
     status: normalizeApplicationStatus(query.status),

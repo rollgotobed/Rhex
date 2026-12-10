@@ -12,6 +12,7 @@ import type { SiteCommentItem, SiteCommentReplyItem } from "@/lib/comments"
 import { copyTextToClipboard } from "@/lib/clipboard"
 import type { CommentReplyTarget } from "@/lib/comment-reply-box-events"
 import { COMMENT_LOAD_MODE_PAGINATION, type CommentLoadMode } from "@/lib/comment-load-mode"
+import { formatCompactPointValue } from "@/lib/formatters"
 import type { MarkdownEmojiItem } from "@/lib/markdown-emoji"
 import type { PostRewardPoolEffectFeedback, PostRewardPoolEffectFeedbackBadge } from "@/lib/post-reward-effect-feedback"
 import { cn } from "@/lib/utils"
@@ -22,6 +23,7 @@ export type CommentAdminAction = {
   key: string
   label: string
   targetId: string
+  username?: string
   tone?: "danger"
   disabled?: boolean
   payload?: Record<string, unknown>
@@ -41,11 +43,26 @@ export function CommentIdentityBadge({ label, tooltip, tone = "neutral" }: { lab
   )
 }
 
-export function CommentAuthorIdentityBadges({ isPostAuthor, authorRole }: { isPostAuthor: boolean; authorRole: "USER" | "MODERATOR" | "ADMIN" }) {
-  const adminBadge = authorRole === "ADMIN"
-    ? { label: "Admin", tooltip: "管理员" }
-    : authorRole === "MODERATOR"
-      ? { label: "Mod", tooltip: "版主" }
+export function CommentAuthorIdentityBadges({
+  isPostAuthor,
+  authorRole,
+  roleBadge,
+}: {
+  isPostAuthor: boolean
+  authorRole: "USER" | "MODERATOR" | "ADMIN"
+  roleBadge?: SiteCommentItem["authorRoleBadge"] | SiteCommentReplyItem["authorRoleBadge"]
+}) {
+  const adminBadge = roleBadge === undefined
+    ? authorRole === "ADMIN"
+      ? { label: "Admin", tooltip: "管理员" }
+      : authorRole === "MODERATOR"
+        ? { label: "Mod", tooltip: "版主" }
+        : null
+    : roleBadge
+      ? {
+          label: roleBadge.shortLabel?.trim() || roleBadge.label,
+          tooltip: roleBadge.tooltip?.trim() || roleBadge.label,
+        }
       : null
   if (!isPostAuthor && !adminBadge) return null
 
@@ -63,10 +80,10 @@ export function CommentRewardBadge({ rewardClaim, pointName = "积分" }: { rewa
   const isJackpot = rewardClaim.rewardMode === "JACKPOT"
 
   return (
-    <Tooltip enableMobileTap content={`${isJackpot ? "聚宝盆" : "红包"}奖励 +${rewardClaim.amount} ${pointName},财源滚滚!`}>
+    <Tooltip enableMobileTap content={`${isJackpot ? "聚宝盆" : "红包"}奖励 +${formatCompactPointValue(rewardClaim.amount)} ${pointName},财源滚滚!`}>
       <span className={cn("inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-semibold leading-none shadow-xs ring-1 ring-white/70 transition-transform duration-200 group-hover:-translate-y-0.5 motion-safe:animate-pulse", isJackpot ? "border-amber-200 bg-amber-50 text-amber-700 shadow-amber-100/80 dark:border-amber-400/20 dark:bg-amber-500/12 dark:text-amber-200" : "border-rose-200 bg-rose-50 text-rose-600 shadow-rose-100/80 dark:border-rose-400/20 dark:bg-rose-500/12 dark:text-rose-200")}>
         <PostRewardPoolIcon mode={rewardClaim.rewardMode} className="h-3.5 w-3.5" />
-        <span>+{rewardClaim.amount}</span>
+        <span>+{formatCompactPointValue(rewardClaim.amount)}</span>
       </span>
     </Tooltip>
   )
@@ -77,10 +94,10 @@ export function CommentJackpotDepositBadge({ feedback, pointName = "积分" }: {
   if (typeof jackpotDepositPoints !== "number" || jackpotDepositPoints < 0) return null
 
   return (
-    <Tooltip enableMobileTap content={`添砖加瓦:此评论为聚宝盆加了 ${jackpotDepositPoints} ${pointName}`}>
+    <Tooltip enableMobileTap content={`添砖加瓦:此评论为聚宝盆加了 ${formatCompactPointValue(jackpotDepositPoints)} ${pointName}`}>
       <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px] font-semibold leading-none text-emerald-700 shadow-xs dark:border-emerald-500/20 dark:bg-emerald-500/10 dark:text-emerald-200">
         <Image src="/apps/redpacked/z.svg" alt="" width={14} height={14} className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span>+ {jackpotDepositPoints}</span>
+        <span>+ {formatCompactPointValue(jackpotDepositPoints)}</span>
       </span>
     </Tooltip>
   )
@@ -237,23 +254,23 @@ export function buildCommentAdminActions({ entry, isAdmin, adminRole, canPinComm
   if (entry.status === "HIDDEN") {
     actions.push({ key: "comment.show", label: "上线评论", targetId: entry.id })
     actions.push({ key: "comment.delete", label: "删除评论", tone: "danger", targetId: entry.id })
-    if (entry.authorStatus === "BANNED" && adminRole === "ADMIN") actions.push({ key: "user.activate", label: "解除封禁", targetId: String(entry.authorId), payload: { commentId: entry.id } })
-    if (entry.authorStatus === "MUTED" && canRestoreEntryAuthor) actions.push({ key: "user.activate", label: "解除禁言", targetId: String(entry.authorId), payload: { commentId: entry.id } })
+    if (entry.authorStatus === "BANNED" && adminRole === "ADMIN") actions.push({ key: "user.activate", label: "解除封禁", targetId: String(entry.authorId), username: entry.authorUsername, payload: { commentId: entry.id } })
+    if (entry.authorStatus === "MUTED" && canRestoreEntryAuthor) actions.push({ key: "user.activate", label: "解除禁言", targetId: String(entry.authorId), username: entry.authorUsername, payload: { commentId: entry.id } })
     return actions
   }
   actions.push({ key: "comment.hide", label: "下线评论", tone: "danger", targetId: entry.id })
   actions.push({ key: "comment.delete", label: "删除评论", tone: "danger", targetId: entry.id })
   if (entry.authorStatus === "BANNED") {
-    if (adminRole === "ADMIN") actions.push({ key: "user.activate", label: "解除封禁", targetId: String(entry.authorId), payload: { commentId: entry.id } })
+    if (adminRole === "ADMIN") actions.push({ key: "user.activate", label: "解除封禁", targetId: String(entry.authorId), username: entry.authorUsername, payload: { commentId: entry.id } })
     return actions
   }
   if (entry.authorStatus === "MUTED") {
-    if (canRestoreEntryAuthor) actions.push({ key: "user.activate", label: "解除禁言", targetId: String(entry.authorId), payload: { commentId: entry.id } })
-    if (adminRole === "ADMIN" && canRestrictEntryAuthor) actions.push({ key: "user.ban", label: "封禁用户", tone: "danger", targetId: String(entry.authorId), payload: { commentId: entry.id } })
+    if (canRestoreEntryAuthor) actions.push({ key: "user.activate", label: "解除禁言", targetId: String(entry.authorId), username: entry.authorUsername, payload: { commentId: entry.id } })
+    if (adminRole === "ADMIN" && canRestrictEntryAuthor) actions.push({ key: "user.ban", label: "封禁用户", tone: "danger", targetId: String(entry.authorId), username: entry.authorUsername, payload: { commentId: entry.id } })
     return actions
   }
-  if (canRestrictEntryAuthor) actions.push({ key: "user.mute", label: "禁言用户", targetId: String(entry.authorId), payload: { commentId: entry.id } })
-  if (adminRole === "ADMIN" && canRestrictEntryAuthor) actions.push({ key: "user.ban", label: "封禁用户", tone: "danger", targetId: String(entry.authorId), payload: { commentId: entry.id } })
+  if (canRestrictEntryAuthor) actions.push({ key: "user.mute", label: "禁言用户", targetId: String(entry.authorId), username: entry.authorUsername, payload: { commentId: entry.id } })
+  if (adminRole === "ADMIN" && canRestrictEntryAuthor) actions.push({ key: "user.ban", label: "封禁用户", tone: "danger", targetId: String(entry.authorId), username: entry.authorUsername, payload: { commentId: entry.id } })
   return actions
 }
 
@@ -289,7 +306,7 @@ export function CommentThreadReplyBox({ postId, commentsVisibleToAuthorOnly, ano
         className={cn(
           "min-w-0 max-w-full rounded-xl bg-card",
           isPinnedLayout && "overflow-hidden rounded-xl border border-border/80 bg-card",
-          isFloatingPinnedLayout && "fixed inset-x-3 bottom-3 z-50 max-h-[calc(100dvh-1.5rem)] max-w-[calc(100vw-1.5rem)] overflow-x-hidden overflow-y-auto bg-card/95 shadow-[0_-18px_48px_rgba(15,23,42,0.16)] backdrop-blur-xl sm:inset-x-auto sm:[left:var(--comment-reply-box-left)] sm:[width:min(var(--comment-reply-box-width),calc(100vw-1.5rem))]",
+          isFloatingPinnedLayout && "fixed inset-x-3 bottom-3 z-50 max-h-[calc(100dvh-1.5rem)] max-w-[calc(100vw-1.5rem)] overflow-x-hidden overflow-y-auto bg-card/95 shadow-[0_-18px_48px_rgba(15,23,42,0.16)] [scrollbar-width:none] backdrop-blur-xl [-ms-overflow-style:none] sm:inset-x-auto sm:[left:var(--comment-reply-box-left)] sm:[width:min(var(--comment-reply-box-width),calc(100vw-1.5rem))] [&::-webkit-scrollbar]:hidden",
         )}
         style={floatingPinnedStyle}
       >

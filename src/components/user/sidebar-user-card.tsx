@@ -2,10 +2,11 @@
 
 import Image from "next/image"
 import Link from "next/link"
-import { useRouter } from "next/navigation"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Heart, Plus, RotateCcw, Settings, Star, Trophy, Users, Wallet, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
+import { useCurrentUser } from "@/components/current-user-provider"
 import { showConfirm } from "@/components/ui/alert-dialog"
 import { Modal } from "@/components/ui/modal"
 import { LevelBadge } from "@/components/level-badge"
@@ -19,8 +20,9 @@ import { toast } from "@/components/ui/toast"
 import { getCheckInMakeUpEarliestDateKey } from "@/lib/check-in-policy"
 import { getLocalDateKey, getMonthKey, getMonthTitle } from "@/lib/date-key"
 import { buildLoginHrefWithRedirect } from "@/lib/auth-redirect"
-import { formatNumber } from "@/lib/formatters"
+import { formatCompactNumber, formatCompactPointValue, formatNumber } from "@/lib/formatters"
 import { resolveSiteIconPath } from "@/lib/site-branding"
+import type { PublicUserRoleBadge } from "@/lib/user-presentation"
 import { cn } from "@/lib/utils"
 import { getVipLevel, getVipNameClass, isVipActive } from "@/lib/vip-status"
 
@@ -54,8 +56,10 @@ interface CheckInCalendarResponse {
 export interface SidebarUserCardData {
   username: string
   nickname?: string | null
+  displayName?: string | null
   avatarPath?: string | null
   role?: "USER" | "MODERATOR" | "ADMIN" | null
+  roleBadge?: PublicUserRoleBadge | null
   status?: "ACTIVE" | "MUTED" | "BANNED" | "INACTIVE"
   level?: number
   levelName?: string
@@ -88,11 +92,11 @@ export interface SidebarUserCardData {
 
 function formatRewardAmountLabel(reward: number) {
   if (reward > 0) {
-    return `+${formatNumber(reward)}`
+    return `+${formatCompactPointValue(reward)}`
   }
 
   if (reward < 0) {
-    return `-${formatNumber(Math.abs(reward))}`
+    return `-${formatCompactPointValue(Math.abs(reward))}`
   }
 
   return "0"
@@ -103,7 +107,7 @@ function formatRewardRangeLabel(rewardText: string | undefined, reward: number |
     return `${rewardText.trim()} ${pointName}`
   }
 
-  return `${formatNumber(reward ?? 0)} ${pointName}`
+  return `${formatCompactPointValue(reward ?? 0)} ${pointName}`
 }
 
 function resolveCurrentMakeUpPrice(user: SidebarUserCardData) {
@@ -125,10 +129,11 @@ function resolveCurrentMakeUpPrice(user: SidebarUserCardData) {
   return user.checkInVip1MakeUpCardPrice ?? user.checkInVipMakeUpCardPrice ?? 0
 }
 
-function getRoleBadgeConfig(role?: SidebarUserCardData["role"]) {
+function getDefaultRoleBadgeConfig(role?: SidebarUserCardData["role"]) {
   if (role === "ADMIN") {
     return {
       label: "管理员",
+      title: "管理员",
       className: "bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-200",
     }
   }
@@ -136,11 +141,59 @@ function getRoleBadgeConfig(role?: SidebarUserCardData["role"]) {
   if (role === "MODERATOR") {
     return {
       label: "版主",
+      title: "版主",
       className: "bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-200",
     }
   }
 
   return null
+}
+
+function getRoleBadgeToneClassName(roleBadge: PublicUserRoleBadge) {
+  if (roleBadge.key === "admin" || roleBadge.tone === "danger") {
+    return "bg-red-100 text-red-700 dark:bg-red-500/15 dark:text-red-200"
+  }
+
+  if (roleBadge.key === "moderator" || roleBadge.tone === "sky") {
+    return "bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-200"
+  }
+
+  if (roleBadge.tone === "warning") {
+    return "bg-yellow-100 text-yellow-700 dark:bg-yellow-500/15 dark:text-yellow-200"
+  }
+
+  if (roleBadge.tone === "vip") {
+    return "bg-violet-100 text-violet-700 dark:bg-violet-500/15 dark:text-violet-200"
+  }
+
+  if (roleBadge.tone === "level") {
+    return "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-200"
+  }
+
+  if (roleBadge.tone === "orange") {
+    return "bg-orange-100 text-orange-700 dark:bg-orange-500/15 dark:text-orange-200"
+  }
+
+  return "bg-secondary text-muted-foreground dark:bg-white/6 dark:text-slate-300"
+}
+
+function getRoleBadgeConfig(
+  roleBadge: SidebarUserCardData["roleBadge"] | undefined,
+  role?: SidebarUserCardData["role"],
+) {
+  if (roleBadge === null) {
+    return null
+  }
+
+  if (roleBadge === undefined) {
+    return getDefaultRoleBadgeConfig(role)
+  }
+
+  return {
+    label: roleBadge.label,
+    title: roleBadge.tooltip?.trim() || roleBadge.label,
+    className: getRoleBadgeToneClassName(roleBadge),
+  }
 }
 
 function addMonths(date: Date, delta: number) {
@@ -170,6 +223,13 @@ function buildCalendarDays(monthKey: string) {
   return cells
 }
 
+type CheckInState = {
+  points: number
+  checkedInToday: boolean
+  currentCheckInStreak: number
+  maxCheckInStreak: number
+}
+
 function CalendarPendingStatusIcon({
   type,
   pointName,
@@ -192,7 +252,7 @@ function CalendarPendingStatusIcon({
 
   return (
     <span
-      aria-label={`可补签，需 ${formatNumber(makeUpPrice)} ${pointName}`}
+      aria-label={`可补签，需 ${formatCompactPointValue(makeUpPrice)} ${pointName}`}
       className="inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-200"
     >
       <Wallet className="h-2.5 w-2.5" />
@@ -202,13 +262,39 @@ function CalendarPendingStatusIcon({
 
 export function SidebarUserCard({ user, createPostHref = "/write", siteName = "知识型兴趣社区", siteDescription = "把时间浪费在你真正热爱的事情上。这里更适合持续浏览、慢慢讨论、围绕兴趣沉淀长期内容。", siteLogoPath, siteIconPath }: { user: SidebarUserCardData | null; createPostHref?: string; siteName?: string; siteDescription?: string; siteLogoPath?: string | null; siteIconPath?: string | null }) {
   const router = useRouter()
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
+  const { refresh: refreshCurrentUser } = useCurrentUser()
   const currentUser = user
-  const [checkInState, setCheckInState] = useState(() => ({
-    points: user?.points ?? 0,
-    checkedInToday: Boolean(user?.checkedInToday),
-    currentCheckInStreak: user?.currentCheckInStreak ?? 0,
-    maxCheckInStreak: user?.maxCheckInStreak ?? 0,
+  const currentSearch = searchParams.toString()
+  const currentPath = `${pathname}${currentSearch ? `?${currentSearch}` : ""}`
+  const loginHref = buildLoginHrefWithRedirect(currentPath)
+  const userPoints = user?.points ?? 0
+  const userCheckedInToday = Boolean(user?.checkedInToday)
+  const userCurrentCheckInStreak = user?.currentCheckInStreak ?? 0
+  const userMaxCheckInStreak = user?.maxCheckInStreak ?? 0
+  const checkInStateSource = JSON.stringify([
+    userPoints,
+    userCheckedInToday,
+    userCurrentCheckInStreak,
+    userMaxCheckInStreak,
+  ])
+  const initialCheckInState = useMemo(
+    () => ({
+      points: userPoints,
+      checkedInToday: userCheckedInToday,
+      currentCheckInStreak: userCurrentCheckInStreak,
+      maxCheckInStreak: userMaxCheckInStreak,
+    }),
+    [userCheckedInToday, userCurrentCheckInStreak, userMaxCheckInStreak, userPoints],
+  )
+  const [storedCheckInState, setStoredCheckInState] = useState(() => ({
+    source: checkInStateSource,
+    value: initialCheckInState,
   }))
+  const checkInState = storedCheckInState.source === checkInStateSource
+    ? storedCheckInState.value
+    : initialCheckInState
   const [loading, setLoading] = useState(false)
   const [calendarOpen, setCalendarOpen] = useState(false)
   const [calendarMonth, setCalendarMonth] = useState(getMonthKey())
@@ -219,12 +305,15 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
   const calendarEntries = useMemo(() => new Map((calendarData?.entries ?? []).map((item) => [item.date, item])), [calendarData?.entries])
   const calendarDays = useMemo(() => buildCalendarDays(calendarMonth), [calendarMonth])
   const { points, checkedInToday, currentCheckInStreak, maxCheckInStreak } = checkInState
-  const syncCheckInState = useCallback((next: Partial<typeof checkInState>) => {
-    setCheckInState((current) => ({
-      ...current,
-      ...next,
+  const syncCheckInState = useCallback((next: Partial<CheckInState>) => {
+    setStoredCheckInState((current) => ({
+      source: checkInStateSource,
+      value: {
+        ...(current.source === checkInStateSource ? current.value : initialCheckInState),
+        ...next,
+      },
     }))
-  }, [])
+  }, [checkInStateSource, initialCheckInState])
 
   const loadCalendar = useCallback(async (targetMonth: string) => {
     const requestId = calendarRequestIdRef.current + 1
@@ -293,20 +382,20 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
   }, [currentCheckInStreak, maxCheckInStreak, syncCheckInState])
 
   useEffect(() => {
-    setCheckInState({
-      points: user?.points ?? 0,
-      checkedInToday: Boolean(user?.checkedInToday),
-      currentCheckInStreak: user?.currentCheckInStreak ?? 0,
-      maxCheckInStreak: user?.maxCheckInStreak ?? 0,
-    })
-  }, [user?.currentCheckInStreak, user?.checkedInToday, user?.maxCheckInStreak, user?.points])
-
-  useEffect(() => {
     if (!calendarOpen || !currentUser?.checkInEnabled) {
       return
     }
 
-    void loadCalendar(calendarMonth)
+    let cancelled = false
+    queueMicrotask(() => {
+      if (!cancelled) {
+        void loadCalendar(calendarMonth)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
   }, [calendarMonth, calendarOpen, currentUser?.checkInEnabled, loadCalendar])
 
   if (!currentUser) {
@@ -332,7 +421,7 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
         <div className="space-y-3 p-4">
           <p className="text-sm leading-6 text-muted-foreground">{siteDescription}</p>
           <div className="grid grid-cols-2 gap-2 border-t border-border/80 pt-3">
-            <Link href={buildLoginHrefWithRedirect("/")} className="block">
+            <Link href={loginHref} className="block">
               <Button className="h-9 w-full rounded-lg">登录</Button>
             </Link>
             <Link href="/register" className="block">
@@ -345,6 +434,7 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
   }
 
   const safeUser = currentUser
+  const displayName = safeUser.displayName ?? safeUser.nickname ?? safeUser.username
   const pointName = safeUser.pointName ?? "积分"
   const vipActive = isVipActive(safeUser)
 
@@ -366,7 +456,7 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
     })
   }
 
-  const roleBadge = getRoleBadgeConfig(safeUser.role)
+  const roleBadge = getRoleBadgeConfig(safeUser.roleBadge, safeUser.role)
   const isRestrictedUser = safeUser.status === "BANNED" || safeUser.status === "MUTED"
   const effectiveMakeUpPrice = resolveCurrentMakeUpPrice(safeUser)
   const normalMakeUpPrice = calendarData?.normalMakeUpPrice ?? (safeUser.checkInMakeUpCardPrice ?? 0)
@@ -379,8 +469,8 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
     ? `当前按 VIP${getVipLevel(safeUser)} 奖励发放`
     : "当前按普通用户奖励发放"
   const makeUpPriceDescription = vipActive
-    ? `当前按 VIP${getVipLevel(safeUser)} 价结算，普通 ${formatNumber(normalMakeUpPrice)} / VIP1 ${formatNumber(vip1MakeUpPrice)} / VIP2 ${formatNumber(vip2MakeUpPrice)} / VIP3 ${formatNumber(vip3MakeUpPrice)}`
-    : `普通账号价 ${formatNumber(normalMakeUpPrice)}，VIP1 ${formatNumber(vip1MakeUpPrice)} / VIP2 ${formatNumber(vip2MakeUpPrice)} / VIP3 ${formatNumber(vip3MakeUpPrice)}`
+    ? `当前按 VIP${getVipLevel(safeUser)} 价结算，普通 ${formatCompactPointValue(normalMakeUpPrice)} / VIP1 ${formatCompactPointValue(vip1MakeUpPrice)} / VIP2 ${formatCompactPointValue(vip2MakeUpPrice)} / VIP3 ${formatCompactPointValue(vip3MakeUpPrice)}`
+    : `普通账号价 ${formatCompactPointValue(normalMakeUpPrice)}，VIP1 ${formatCompactPointValue(vip1MakeUpPrice)} / VIP2 ${formatCompactPointValue(vip2MakeUpPrice)} / VIP3 ${formatCompactPointValue(vip3MakeUpPrice)}`
   const checkInStreakDescription = (calendarData?.makeUpCountsTowardStreak ?? safeUser.checkInMakeUpCountsTowardStreak)
     ? "补签会计入连续签到"
     : "补签不会计入连续签到"
@@ -444,6 +534,7 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
       if (result.data?.alreadyCheckedIn) {
         toast.success(result.message ?? "今天已经签到过了", "签到提示")
         void loadCalendar(calendarMonth)
+        void refreshCurrentUser()
         router.refresh()
         return
       }
@@ -456,6 +547,7 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
       })
       toast.success(result.message ?? "签到成功", "签到成功")
       void loadCalendar(calendarMonth)
+      void refreshCurrentUser()
       router.refresh()
     } finally {
       setLoading(false)
@@ -478,7 +570,7 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
     try {
       const confirmed = await showConfirm({
         title: "确认补签",
-        description: `确认补签 ${date} 吗？\n${makeUpPrice > 0 ? `需消耗：${formatNumber(makeUpPrice)} ${pointName}` : "本次补签免费"}\n可获得：${rewardLabel}\n${checkInStreakDescription}`,
+        description: `确认补签 ${date} 吗？\n${makeUpPrice > 0 ? `需消耗：${formatCompactPointValue(makeUpPrice)} ${pointName}` : "本次补签免费"}\n可获得：${rewardLabel}\n${checkInStreakDescription}`,
         confirmText: "确认补签",
       })
 
@@ -519,6 +611,8 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
         })
         toast.success(result.message ?? "补签成功", "补签成功")
         void loadCalendar(calendarMonth)
+        void refreshCurrentUser()
+        router.refresh()
       } finally {
         setLoading(false)
       }
@@ -534,12 +628,12 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
           <div className="flex items-start justify-between gap-3">
             <div className="flex min-w-0 items-start gap-3">
               <Link href={`/users/${currentUser.username}`} className={cn("shrink-0", isRestrictedUser && "grayscale")}>
-                <UserAvatar name={currentUser.nickname ?? currentUser.username} avatarPath={currentUser.avatarPath} size="md" isVip={vipActive} vipLevel={currentUser.vipLevel} />
+                <UserAvatar name={displayName} avatarPath={currentUser.avatarPath} size="md" isVip={vipActive} vipLevel={currentUser.vipLevel} />
               </Link>
               <div className={cn("min-w-0 flex-1", isRestrictedUser && "grayscale")}>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Link href={`/users/${currentUser.username}`} className={cn("truncate text-sm font-semibold", getVipNameClass(vipActive, currentUser.vipLevel, { interactive: true }))}>
-                    {currentUser.nickname ?? currentUser.username}
+                    {displayName}
                   </Link>
                   {vipActive ? <VipBadge level={getVipLevel(currentUser)} compact /> : null}
                   {isRestrictedUser ? <UserStatusBadge status={currentUser.status} compact /> : null}
@@ -549,7 +643,10 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
                     <LevelBadge level={currentUser.level} name={currentUser.levelName} color={currentUser.levelColor} icon={currentUser.levelIcon} compact />
                   ) : null}
                   {roleBadge ? (
-                    <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium ${roleBadge.className}`}>
+                    <span
+                      className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-medium ${roleBadge.className}`}
+                      title={roleBadge.title}
+                    >
                       {roleBadge.label}
                     </span>
                   ) : null}
@@ -581,7 +678,7 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
               </span>
               <div className="min-w-0">
                 <p className="text-xs text-amber-800/80 dark:text-amber-200/80">{pointName}</p>
-                <p className="truncate text-sm font-semibold">{formatNumber(points)}</p>
+                <p className="truncate text-sm font-semibold" title={`${formatNumber(points)} ${pointName}`}>{formatCompactPointValue(points)}</p>
               </div>
             </Link>
 
@@ -713,7 +810,7 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
                   const withinMakeUpWindow = !earliestMakeUpDate || activeDate >= earliestMakeUpDate
                   const canMakeUp = !entry && isPast && Boolean(currentUser.checkInEnabled) && makeUpEnabled && withinMakeUpWindow
                   const cellTooltip = entry
-                    ? `${activeDate} 获得 ${formatNumber(entry.reward)} ${pointName}${entry.makeUpCost > 0 ? `，消耗 ${formatNumber(entry.makeUpCost)} ${pointName}` : ""}`
+                    ? `${activeDate} 获得 ${formatCompactPointValue(entry.reward)} ${pointName}${entry.makeUpCost > 0 ? `，消耗 ${formatCompactPointValue(entry.makeUpCost)} ${pointName}` : ""}`
                     : isToday
                       ? `${activeDate} 可签到，预计获得 ${activeRewardLabel}`
                       : !isPast || !currentUser.checkInEnabled
@@ -722,7 +819,7 @@ export function SidebarUserCard({ user, createPostHref = "/write", siteName = "�
                           ? "补签功能未开启"
                           : !withinMakeUpWindow
                             ? `当前仅允许补签 ${earliestMakeUpDate}（含）之后的历史日期`
-                            : `${activeDate} 可补签，需 ${formatNumber(calendarData?.makeUpPrice ?? effectiveMakeUpPrice)} ${pointName}。${makeUpPriceDescription}`
+                            : `${activeDate} 可补签，需 ${formatCompactPointValue(calendarData?.makeUpPrice ?? effectiveMakeUpPrice)} ${pointName}。${makeUpPriceDescription}`
 
                   const cellButton = (
                     <button
@@ -812,7 +909,7 @@ function InlineStatBlock({ label, value, icon, href }: { label: string; value: n
         <span className="flex size-4 items-center justify-center rounded-full bg-background text-muted-foreground">
           {icon}
         </span>
-        <span>{value}</span>
+        <span className="tabular-nums" title={`${formatNumber(value)} ${label}`}>{formatCompactNumber(value)}</span>
       </div>
       <p className="mt-1 text-[10px] leading-none text-muted-foreground">{label}</p>
     </>

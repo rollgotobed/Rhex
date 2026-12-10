@@ -9,17 +9,17 @@ import { validateLoginWithAddonProviders } from "@/lib/addon-auth-providers"
 import { apiError, createRouteHandler, apiSuccess, readJsonBody, readOptionalStringField } from "@/lib/api-route"
 import { maybeEnqueueLoginIpChangeAlert } from "@/lib/account-security"
 import { verifyLoginCaptchaWithAddonProviders } from "@/lib/addon-captcha-providers"
+import { verifySmsVerificationCodeWithAddonProviders } from "@/lib/addon-sms-verification"
 import { verifyBuiltinCaptchaToken } from "@/lib/builtin-captcha"
 import { verifyPowCaptchaSolution } from "@/lib/pow-captcha"
 import { getRequestIp } from "@/lib/request-ip"
 import { logRouteWriteSuccess } from "@/lib/route-metadata"
 import { createSessionToken, getSessionCookieName, getSessionCookieOptions } from "@/lib/session"
 import { getServerSiteSettings } from "@/lib/site-settings"
-import { VerificationChannel } from "@/lib/shared/verification-channel"
 import { canSendSms } from "@/lib/sms"
 import { verifyTurnstileToken } from "@/lib/turnstile"
+import { resolveEffectiveUserStatus } from "@/lib/user-status"
 import { validateLoginPayload } from "@/lib/validators"
-import { verifyCode } from "@/lib/verification"
 import { createRequestWriteGuardOptions } from "@/lib/write-guard-policies"
 import { withRequestWriteGuard } from "@/lib/write-guard"
 import { executeAddonActionHook } from "@/addons-host/runtime/hooks"
@@ -115,11 +115,13 @@ export const POST = createRouteHandler(async ({ request }) => {
         apiError(401, "手机号或验证码错误")
       }
 
-      if (user.status === "BANNED") {
+      const effectiveStatus = resolveEffectiveUserStatus(user)
+
+      if (effectiveStatus === "BANNED") {
         apiError(403, "该账号已被拉黑，无法登录")
       }
 
-      if (user.status === "INACTIVE") {
+      if (effectiveStatus === "INACTIVE") {
         apiError(403, "该账号未激活，无法登录")
       }
 
@@ -127,11 +129,12 @@ export const POST = createRouteHandler(async ({ request }) => {
         apiError(403, "该手机号尚未完成绑定验证")
       }
 
-      await verifyCode({
-        channel: VerificationChannel.PHONE,
-        target: login,
+      await verifySmsVerificationCodeWithAddonProviders({
+        request,
+        phone: login,
         code: phoneCode,
         purpose: "login",
+        userId: user.id,
       })
 
       await validateLoginWithAddonProviders({
@@ -219,11 +222,13 @@ export const POST = createRouteHandler(async ({ request }) => {
       apiError(401, "邮箱/用户名/手机号或密码错误")
     }
 
-    if (user.status === "BANNED") {
+    const effectiveStatus = resolveEffectiveUserStatus(user)
+
+    if (effectiveStatus === "BANNED") {
       apiError(403, "该账号已被拉黑，无法登录")
     }
 
-    if (user.status === "INACTIVE") {
+    if (effectiveStatus === "INACTIVE") {
       apiError(403, "该账号未激活，无法登录")
     }
 

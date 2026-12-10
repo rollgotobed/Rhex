@@ -16,6 +16,9 @@ export interface PostStreamDisplayItem {
   previewMedia?: PostListPreviewMedia | null
   type?: string
   typeLabel: string
+  status: string
+  statusLabel: string
+  reviewNote?: string | null
   pinScope?: string | null
   pinLabel?: string | null
   hasRedPacket?: boolean
@@ -29,6 +32,7 @@ export interface PostStreamDisplayItem {
   boardIcon?: string
   authorName: string
   authorUsername: string
+  authorPublicUid?: string | null
   authorAvatarPath?: string | null
   authorStatus?: SitePostItem["authorStatus"]
   authorIsVip?: boolean
@@ -56,8 +60,17 @@ export interface PostStreamDisplayItem {
 type PostStreamDisplaySettings = Pick<
   Awaited<ReturnType<typeof getSiteSettings>>,
   "heatViewWeight" | "heatCommentWeight" | "heatLikeWeight" | "heatTipCountWeight" | "heatTipPointsWeight" | "heatStageThresholds" | "heatStageColors"
-  | "markdownEmojiMap"
+  | "markdownEmojiMap" | "postLinkDisplayMode"
 >
+
+function resolveGalleryCoverImage(coverImage: string | null | undefined, previewMedia: PostListPreviewMedia | null) {
+  const normalizedCoverImage = coverImage?.trim()
+  if (normalizedCoverImage) {
+    return normalizedCoverImage
+  }
+
+  return previewMedia?.type === "image" ? previewMedia.src : null
+}
 
 export function getVisiblePinLabel(
   pinScope: SitePostItem["pinScope"],
@@ -102,6 +115,7 @@ export function mapSitePostsToDisplayItems(
       contentMarkdown,
       previewMedia,
       markdownEmojiMap: settings.markdownEmojiMap,
+      postLinkDisplayMode: settings.postLinkDisplayMode,
     })
 
     return {
@@ -110,10 +124,13 @@ export function mapSitePostsToDisplayItems(
       title: post.title,
       excerpt: post.excerpt,
       contentMarkdown,
-      coverImage: post.coverImage,
+      coverImage: resolveGalleryCoverImage(post.coverImage, previewMedia),
       previewMedia,
       type: post.type,
       typeLabel: post.typeLabel,
+      status: post.status,
+      statusLabel: post.statusLabel,
+      reviewNote: post.reviewNote ?? null,
       pinScope: post.pinScope,
       pinLabel: getVisiblePinLabel(post.pinScope, visiblePinScopes),
       hasRedPacket: post.hasRedPacket,
@@ -127,6 +144,7 @@ export function mapSitePostsToDisplayItems(
       boardIcon: post.boardIcon,
       authorName: post.author,
       authorUsername: post.authorUsername ?? post.author,
+      authorPublicUid: post.authorPublicUid,
       authorAvatarPath: post.authorAvatarPath,
       authorStatus: post.authorStatus,
       authorIsVip: post.authorIsVip,

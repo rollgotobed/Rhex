@@ -4,6 +4,8 @@ import { findRootCommentPageById } from "@/db/comment-queries"
 import { countUnreadNotifications, findCommentsWithPostByIds, findNotificationsByUserIdCursor, findPostsByIds, findUsersByIds } from "@/db/notification-read-queries"
 import { decodeTimestampCursor, encodeTimestampCursor } from "@/lib/cursor-pagination"
 import { formatMonthDayTime } from "@/lib/formatters"
+import { getCachedUnreadNotificationCount } from "@/lib/notification-redis-cache"
+import { normalizeNotificationUrl } from "@/lib/notification-url"
 import { getAnonymousMaskDisplayIdentity } from "@/lib/post-anonymous"
 import { getPostCommentPath, getPostPath } from "@/lib/post-links"
 import { getSiteSettings } from "@/lib/site-settings"
@@ -45,7 +47,7 @@ export interface UserNotificationsResult {
 
 export async function getUserUnreadNotificationCount(userId: number) {
   try {
-    return await countUnreadNotifications(userId)
+    return await getCachedUnreadNotificationCount(userId, () => countUnreadNotifications(userId))
   } catch (error) {
     console.error(error)
     return 0
@@ -73,12 +75,18 @@ async function preloadNotificationTargets(notifications: NotificationCursorRows)
 }
 
 async function resolveNotificationUrl(
+  customUrl: string | null | undefined,
   relatedType: RelatedType,
   relatedId: string,
   settings: Awaited<ReturnType<typeof getSiteSettings>>,
   targets: Awaited<ReturnType<typeof preloadNotificationTargets>>,
   rootCommentPageCache: Map<string, Promise<number>>,
 ) {
+  const normalizedCustomUrl = normalizeNotificationUrl(customUrl)
+  if (normalizedCustomUrl) {
+    return normalizedCustomUrl
+  }
+
   if (relatedType === RelatedType.POST) {
     const post = targets.postMap.get(relatedId)
 
@@ -142,6 +150,7 @@ export async function getUserNotifications(
     pageSize: number
     after?: string | null
     before?: string | null
+    unreadOnly?: boolean
   },
 ): Promise<UserNotificationsResult> {
   try {
@@ -155,6 +164,7 @@ export async function getUserNotifications(
         take: normalizedPageSize,
         after: beforeCursor ? null : afterCursor,
         before: beforeCursor,
+        unreadOnly: options.unreadOnly,
       }),
       getSiteSettings(),
     ])
@@ -163,6 +173,7 @@ export async function getUserNotifications(
     const rootCommentPageCache = new Map<string, Promise<number>>()
     const relatedUrls = await Promise.all(
       notifications.map((notification) => resolveNotificationUrl(
+        notification.url,
         notification.relatedType,
         notification.relatedId,
         settings,

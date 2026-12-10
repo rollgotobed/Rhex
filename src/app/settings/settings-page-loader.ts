@@ -3,6 +3,7 @@ import { redirect } from "next/navigation"
 import { executeAddonAsyncWaterfallHook } from "@/addons-host/runtime/hooks"
 import type { AddonRenderResult } from "@/addons-host/types"
 import { getUserAccountBindingView } from "@/lib/account-binding"
+import { resolveUserProfileIntroductionPermission } from "@/lib/addon-user-profile-introduction-permissions"
 import { getCurrentUser } from "@/lib/auth"
 import { getBoardApplicationPageData } from "@/lib/board-applications"
 import { describeBadgeRule, getBadgeCenterData } from "@/lib/badges"
@@ -13,6 +14,8 @@ import { canSendSms } from "@/lib/sms"
 import { getCurrentUserLevelProgressView } from "@/lib/user-level-view"
 import { getUserFavoriteCollectionManageData } from "@/lib/favorite-collections"
 import { getMonthKey } from "@/lib/date-key"
+import { getOAuthClientApplicationPageData } from "@/lib/oauth-server"
+import { getPaymentApplicationPageData } from "@/lib/payment-applications"
 import { getUserBlocks, getUserBoardFollows, getUserFavoritePosts, getUserFollowers, getUserLikedPosts, getUserPostFollows, getUserPosts, getUserReplies, getUserTagFollows, getUserUserFollows } from "@/lib/user-panel"
 import { getUserAccountSettings, getUserProfile } from "@/lib/users"
 import { getCurrentUserVerificationData } from "@/lib/verifications"
@@ -21,7 +24,7 @@ import { getVipLevel, isVipActive } from "@/lib/vip-status"
 import { getZones } from "@/lib/zones"
 import type { SessionActor } from "@/lib/auth"
 
-export type SettingsTabKey = "profile" | "invite" | "post-management" | "board-applications" | "level" | "badges" | "verifications" | "points" | "follows"
+export type SettingsTabKey = "profile" | "invite" | "post-management" | "board-applications" | "level" | "badges" | "verifications" | "points" | "follows" | "oauth-apps"
 export type ProfileTabKey = "basic" | "privacy" | "notifications" | "accounts" | "browsing"
 export type BuiltInPostManagementTabKey = "posts" | "replies" | "favorites" | "collections" | "likes"
 export type PostManagementTabKey = string
@@ -49,7 +52,7 @@ const BUILT_IN_POST_MANAGEMENT_TAB_KEYS = new Set<string>([
   "likes",
 ])
 
-export const settingsTabs: SettingsTabKey[] = ["profile", "invite", "post-management", "board-applications", "level", "badges", "verifications", "points", "follows"]
+export const settingsTabs: SettingsTabKey[] = ["profile", "invite", "post-management", "board-applications", "level", "badges", "verifications", "points", "follows", "oauth-apps"]
 export const profileTabs: Array<{ key: ProfileTabKey; label: string }> = [
   { key: "basic", label: "资料设置" },
   { key: "privacy", label: "隐私设置" },
@@ -84,6 +87,7 @@ export const settingsTabTitles: Record<SettingsTabKey, string> = {
   verifications: "认证中心",
   points: "积分记录",
   follows: "关注管理",
+  "oauth-apps": "开发者应用",
 }
 
 type SettingsMobileView = "detail"
@@ -104,6 +108,10 @@ interface RawSettingsSearchParams {
   pointsRecordTab?: string | string[]
   pointsChangeType?: string | string[]
   pointsEventType?: string | string[]
+  paymentOrderKeyword?: string | string[]
+  paymentOrderStatus?: string | string[]
+  paymentOrderPage?: string | string[]
+  paymentOrderPageSize?: string | string[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -216,6 +224,10 @@ export interface ResolvedSettingsRoute {
   pointsRecordTab: "today" | "history"
   pointsChangeType: string | null
   pointsEventType: string | null
+  paymentOrderKeyword: string | null
+  paymentOrderStatus: string | null
+  paymentOrderPage: string | null
+  paymentOrderPageSize: string | null
 }
 
 export interface SettingsPageData {
@@ -277,7 +289,10 @@ export interface SettingsPageData {
   pointsDashboard: Awaited<ReturnType<typeof getUserPointsDashboard>> | null
   pointLogs: Awaited<ReturnType<typeof getUserPointLogs>> | null
   accountBindings: Awaited<ReturnType<typeof getUserAccountBindingView>> | null
+  oauthApplications: Awaited<ReturnType<typeof getOAuthClientApplicationPageData>>
+  paymentApplications: Awaited<ReturnType<typeof getPaymentApplicationPageData>>
   smsDeliveryEnabled: boolean
+  profileIntroductionEditPermission: Awaited<ReturnType<typeof resolveUserProfileIntroductionPermission>>
 }
 
 function resolveTabKey<T extends string>(value: string | undefined, candidates: readonly T[], fallback: T) {
@@ -314,6 +329,10 @@ export function resolveSettingsRoute(
   const pointsRecordTab = readSearchParam(searchParams?.pointsRecordTab) === "history" ? "history" : "today"
   const pointsChangeType = readSearchParam(searchParams?.pointsChangeType) ?? null
   const pointsEventType = readSearchParam(searchParams?.pointsEventType) ?? null
+  const paymentOrderKeyword = readSearchParam(searchParams?.paymentOrderKeyword) ?? null
+  const paymentOrderStatus = readSearchParam(searchParams?.paymentOrderStatus) ?? null
+  const paymentOrderPage = readSearchParam(searchParams?.paymentOrderPage) ?? null
+  const paymentOrderPageSize = readSearchParam(searchParams?.paymentOrderPageSize) ?? null
 
   return {
     currentTab,
@@ -331,6 +350,10 @@ export function resolveSettingsRoute(
     pointsRecordTab,
     pointsChangeType,
     pointsEventType,
+    paymentOrderKeyword,
+    paymentOrderStatus,
+    paymentOrderPage,
+    paymentOrderPageSize,
   }
 }
 
@@ -382,6 +405,8 @@ async function loadSettingsTabData(
     pointsDashboard,
     pointLogs,
     accountBindings,
+    oauthApplications,
+    paymentApplications,
   ] = await Promise.all([
     currentTab === "post-management" && currentPostTab === "posts"
       ? getUserPosts(userId, { pageSize: 10, after: listAfter, before: listBefore })
@@ -449,6 +474,55 @@ async function loadSettingsTabData(
           authPasskeyEnabled: settings.authPasskeyEnabled,
         })
       : Promise.resolve(null),
+    currentTab === "oauth-apps"
+      ? getOAuthClientApplicationPageData(userId)
+      : Promise.resolve({
+          enabled: settings.oauthServerEnabled && settings.oauthClientApplicationEnabled,
+          oauthServerEnabled: settings.oauthServerEnabled,
+          oauthClientApplicationEnabled: settings.oauthClientApplicationEnabled,
+          clients: [],
+          authorizedSites: [],
+          supportedScopes: ["openid", "profile", "email"] as const,
+        }),
+    currentTab === "oauth-apps"
+      ? getPaymentApplicationPageData(userId, {
+          transactionKeyword: route.paymentOrderKeyword,
+          transactionStatus: route.paymentOrderStatus,
+          transactionPage: route.paymentOrderPage,
+          transactionPageSize: route.paymentOrderPageSize,
+        })
+      : Promise.resolve({
+          enabled: settings.paymentApplicationEnabled,
+          applications: [],
+          transactions: {
+            transactions: [],
+            filters: {
+              keyword: "",
+              status: "ALL" as const,
+              page: 1,
+              pageSize: 10,
+            },
+            summary: {
+              total: 0,
+              pending: 0,
+              processing: 0,
+              completed: 0,
+              failed: 0,
+              cancelled: 0,
+              refunded: 0,
+              totalAmount: 0,
+              totalPlatformFee: 0,
+            },
+            pagination: {
+              page: 1,
+              pageSize: 10,
+              total: 0,
+              totalPages: 1,
+              hasPrevPage: false,
+              hasNextPage: false,
+            },
+          },
+        }),
   ])
 
   return {
@@ -471,6 +545,8 @@ async function loadSettingsTabData(
     pointsDashboard,
     pointLogs,
     accountBindings,
+    oauthApplications,
+    paymentApplications,
   }
 }
 
@@ -557,13 +633,24 @@ export async function loadSettingsPageData(searchParams?: RawSettingsSearchParam
     redirect("/settings?tab=profile")
   }
 
-  const [profile, dbUser, tabData, smsDeliveryEnabled] = await Promise.all([
+  if (!settings.oauthServerEnabled && route.currentTab === "oauth-apps") {
+    redirect("/settings?tab=profile")
+  }
+
+  const [profile, dbUser, tabData, smsDeliveryEnabled, profileIntroductionEditPermission] = await Promise.all([
     getUserProfile(currentUser.username),
     getUserAccountSettings(currentUser.id),
     loadSettingsTabData(currentUser, route, settings),
     route.currentTab === "profile" && route.currentProfileTab === "basic"
       ? canSendSms()
       : Promise.resolve(false),
+    settings.userProfileIntroductionEnabled
+      ? resolveUserProfileIntroductionPermission({
+          action: "edit",
+          owner: currentUser,
+          viewer: currentUser,
+        })
+      : Promise.resolve({ allowed: false, reason: "个人介绍功能已关闭。" }),
   ])
 
   if (!profile) {
@@ -618,6 +705,7 @@ export async function loadSettingsPageData(searchParams?: RawSettingsSearchParam
     activePostManagementAddonTab,
     badgeDisplayItems,
     smsDeliveryEnabled,
+    profileIntroductionEditPermission,
     ...tabData,
   }
 }

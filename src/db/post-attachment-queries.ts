@@ -52,6 +52,12 @@ const postAttachmentActionSelect = {
       title: true,
       status: true,
       authorId: true,
+      boardId: true,
+      board: {
+        select: {
+          zoneId: true,
+        },
+      },
     },
   },
 } satisfies Prisma.PostAttachmentSelect
@@ -172,9 +178,9 @@ export function createPostAttachmentPurchase(
   tx?: Prisma.TransactionClient,
 ) {
   const client = tx ?? prisma
-  return client.postAttachmentPurchase.create({
+  return client.postAttachmentPurchase.createMany({
     data,
-    select: postAttachmentPurchaseSelect,
+    skipDuplicates: true,
   })
 }
 

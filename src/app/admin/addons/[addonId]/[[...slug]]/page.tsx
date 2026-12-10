@@ -3,13 +3,14 @@ import { notFound, redirect } from "next/navigation"
 
 import type { AddonExtensionPointItem } from "@/addons-host/admin-types"
 import { AddonRenderBlock, executeAddonPage, findLoadedAddonById, isAddonRedirectResult } from "@/addons-host"
+import { clearAddonsRuntimeCache } from "@/addons-host/runtime/loader"
 import { AddonInfoModalTrigger } from "@/components/admin/addon-info-modal-trigger"
 import { AddonManagementActionButtons } from "@/components/admin/addon-management-action-buttons"
 import { AdminShell } from "@/components/admin/admin-shell"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { getAddonAdminDetailData } from "@/addons-host/management"
-import { requireAdminUser } from "@/lib/admin"
+import { getAddonAdminDetailData, getAddonAdminItem } from "@/addons-host/management"
+import { getAdminActorPermissionState } from "@/lib/admin-page-auth"
 import { getSiteSettings } from "@/lib/site-settings"
 
 interface AdminAddonPageProps {
@@ -21,27 +22,34 @@ interface AdminAddonPageProps {
 
 export async function generateMetadata({ params }: AdminAddonPageProps): Promise<Metadata> {
   const [{ addonId }, settings] = await Promise.all([params, getSiteSettings()])
-  const addon = await findLoadedAddonById(addonId)
+  const addon = await getAddonAdminItem(addonId)
 
   return {
-    title: `${addon?.manifest.name ?? "插件详情"} - ${settings.siteName}`,
+    title: `${addon?.name ?? "插件详情"} - ${settings.siteName}`,
   }
 }
 
 export default async function AdminAddonDetailPage({ params }: AdminAddonPageProps) {
-  const admin = await requireAdminUser()
-  if (!admin) {
-    const resolved = await params
+  const resolved = await params
+  const auth = await getAdminActorPermissionState("admin.addons.manage")
+  if (!auth.actor) {
     redirect(`/login?redirect=/admin/addons/${resolved.addonId}`)
   }
-
-  const { addonId, slug } = await params
-  const addon = await findLoadedAddonById(addonId)
-  if (!addon) {
-    notFound()
+  if (!auth.authorized) {
+    redirect("/admin")
   }
+  const { actor: admin, tier: adminTier } = auth
+
+  const { addonId, slug } = resolved
   const addonAdminDetail = await getAddonAdminDetailData(addonId)
   if (!addonAdminDetail) {
+    notFound()
+  }
+
+  clearAddonsRuntimeCache()
+
+  const addon = await findLoadedAddonById(addonId)
+  if (!addon) {
     notFound()
   }
   const addonAdminItem = addonAdminDetail.item
@@ -89,8 +97,11 @@ export default async function AdminAddonDetailPage({ params }: AdminAddonPagePro
 
   return (
     <AdminShell
-      currentKey="apps"
+      currentKey="addons"
       adminName={admin.nickname ?? admin.username}
+      adminRole={admin.role}
+      adminTier={adminTier}
+      effectivePermissions={auth.effectivePermissions}
       headerDescription={addon.manifest.description || "插件管理页面"}
       breadcrumbs={[
         { label: "后台控制台", href: "/admin" },
@@ -117,7 +128,7 @@ export default async function AdminAddonDetailPage({ params }: AdminAddonPagePro
                 extensionPointSections={extensionPointSections}
               />
             </div>
-            <AddonManagementActionButtons addon={addonAdminItem} refreshOnComplete />
+            <AddonManagementActionButtons addon={addonAdminItem} />
             {addon.loadError ? (
               <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/70 dark:bg-red-950/30 dark:text-red-200">
                 {addon.loadError}

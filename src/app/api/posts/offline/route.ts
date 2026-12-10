@@ -1,28 +1,23 @@
-import { revalidatePath } from "next/cache"
-
-import { apiSuccess, createRouteHandler, readJsonBody, requireStringField } from "@/lib/api-route"
-import { revalidateContentListCaches } from "@/lib/content-list-cache"
+import { apiSuccess, createUserRouteHandler, readJsonBody, requireStringField } from "@/lib/api-route"
+import { revalidateUpdatedPostMutation } from "@/lib/content-mutation-revalidation"
 import { revalidateHomeSidebarStatsCache } from "@/lib/home-sidebar-stats"
-import { revalidatePostDetailCache } from "@/lib/post-detail-cache"
 import { offlineOwnPost } from "@/lib/post-offline"
-import { expireTaxonomyCacheImmediately } from "@/lib/taxonomy-cache"
-import { revalidateUserSurfaceCache } from "@/lib/user-surface"
 
-export const POST = createRouteHandler(async ({ request }) => {
+export const POST = createUserRouteHandler(async ({ request, currentUser }) => {
   const body = await readJsonBody(request)
   const postId = requireStringField(body, "postId", "缺少帖子标识")
   const reason = String(body.reason ?? "").trim()
 
-  const result = await offlineOwnPost({ postId, reason })
+  const result = await offlineOwnPost({ postId, reason, actorId: currentUser.id })
 
-  revalidateContentListCaches()
   revalidateHomeSidebarStatsCache()
-  revalidatePostDetailCache({ postId: result.post.id, slug: result.post.slug })
-  expireTaxonomyCacheImmediately()
-  revalidateUserSurfaceCache(result.userId)
-  revalidatePath(`/posts/${result.post.slug}`)
-  revalidatePath("/")
-  revalidatePath("/admin")
+  revalidateUpdatedPostMutation({
+    postId: result.post.id,
+    postSlug: result.post.slug,
+    boardSlug: result.post.board.slug,
+    zoneSlug: result.post.board.zone?.slug,
+    authorId: result.userId,
+  })
 
   return apiSuccess(
     result,
@@ -31,5 +26,10 @@ export const POST = createRouteHandler(async ({ request }) => {
 }, {
   errorMessage: "帖子下线失败",
   logPrefix: "[api/posts/offline] unexpected error",
+  unauthorizedMessage: "请先登录后再下线帖子",
+  allowStatuses: ["ACTIVE", "MUTED"],
+  forbiddenMessages: {
+    BANNED: "账号已被拉黑，无法下线帖子",
+  },
 })
 

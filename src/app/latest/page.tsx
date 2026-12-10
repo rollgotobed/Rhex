@@ -2,10 +2,12 @@ import type { Metadata } from "next"
 
 import { generateHomeFeedMetadata, HomeFeedPage } from "@/app/home-feed-page"
 
+export const revalidate = 30
+
 export async function generateMetadata(): Promise<Metadata> {
   return generateHomeFeedMetadata("latest")
 }
 
-export default function LatestFeedPage(props: PageProps<"/latest">) {
-  return <HomeFeedPage sort="latest" searchParams={props.searchParams} />
+export default function LatestFeedPage() {
+  return <HomeFeedPage sort="latest" />
 }

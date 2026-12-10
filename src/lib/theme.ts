@@ -1,4 +1,5 @@
 export const THEME_STORAGE_KEY = "rhex-theme"
+export const THEME_PREFERENCE_EXPLICIT_STORAGE_KEY = "rhex-theme-explicit"
 export const THEME_PRESET_STORAGE_KEY = "rhex-theme-preset"
 export const FONT_SIZE_PRESET_STORAGE_KEY = "rhex-font-size-preset"
 export const CUSTOM_THEME_STORAGE_KEY = "rhex-custom-theme"
@@ -8,12 +9,14 @@ export const CUSTOM_THEME_STYLE_ELEMENT_ID = "rhex-custom-theme-style"
 export const DEFAULT_THEME_FONT_FAMILY = "\"Microsoft YaHei\", \"PingFang SC\", \"Helvetica Neue\", Helvetica, Arial, sans-serif"
 export const DEFAULT_THEME_FONT_SIZE = "16px"
 const THEME_COOKIE_MAX_AGE = 60 * 60 * 24 * 365
+export const THEME_MOBILE_BREAKPOINT = 768
 
 export type ThemeMode = "light" | "dark"
 export type ThemePreference = ThemeMode | "system"
 export type FontSizePreset = "compact" | "normal" | "relaxed"
 export type BuiltInThemePreset = keyof typeof THEME_PRESETS
 export type ThemePreset = keyof typeof THEME_PRESETS | "custom"
+export type ThemeDefaultDevice = "desktop" | "mobile"
 type ThemeVariableName = "background" | "foreground" | "card" | "card-foreground" | "primary" | "primary-foreground" | "secondary" | "secondary-foreground" | "muted" | "muted-foreground" | "accent" | "accent-foreground" | "border" | "ring"
 type ThemeVariableMap = Partial<Record<ThemeVariableName, string>>
 
@@ -288,13 +291,20 @@ export interface EditableThemePresetDefinition {
 }
 
 export interface ThemeCustomizationSettings {
+  defaultPreference: ThemePreference
   defaultThemePreset: BuiltInThemePreset
   defaultFontSizePreset: FontSizePreset
+  defaultMobileThemePreset: BuiltInThemePreset
+  defaultMobileFontSizePreset: FontSizePreset
+  postContentImageMode: PostContentImageMode
   fontSizePresets: Record<FontSizePreset, FontSizePresetDefinition>
   themePresets: Record<BuiltInThemePreset, EditableThemePresetDefinition>
 }
 
 export interface ThemeRuntimeSettings extends ThemeDefaultSettings {
+  mobilePreset: BuiltInThemePreset
+  mobileFontSizePreset: FontSizePreset
+  postContentImageMode: PostContentImageMode
   customization: ThemeCustomizationSettings
   fontSizePresets: Record<FontSizePreset, FontSizePresetDefinition>
   themePresets: Record<BuiltInThemePreset, ThemePresetDefinition>
@@ -324,6 +334,29 @@ export const DEFAULT_CUSTOM_THEME_CONFIG: CustomThemeConfig = {
 
 function isBrowser() {
   return typeof window !== "undefined"
+}
+
+export function resolveThemeDefaultDeviceFromUserAgent(userAgent: string | null | undefined): ThemeDefaultDevice {
+  const normalizedUserAgent = String(userAgent ?? "").toLowerCase()
+  return /android|iphone|ipad|ipod|mobile|windows phone|iemobile|opera mini|blackberry/.test(normalizedUserAgent)
+    ? "mobile"
+    : "desktop"
+}
+
+function resolveThemeDefaultDeviceFromViewport(): ThemeDefaultDevice {
+  if (!isBrowser()) {
+    return "desktop"
+  }
+
+  try {
+    if (typeof window.matchMedia === "function") {
+      return window.matchMedia(`(max-width: ${THEME_MOBILE_BREAKPOINT - 1}px)`).matches ? "mobile" : "desktop"
+    }
+  } catch {
+    // Fall back to innerWidth below.
+  }
+
+  return window.innerWidth < THEME_MOBILE_BREAKPOINT ? "mobile" : "desktop"
 }
 
 function readCookieValue(cookieString: string, cookieName: string) {
@@ -698,6 +731,13 @@ function writeThemeSetting(storageKey: string, value: string) {
 
 export function setStoredThemePreference(preference: ThemePreference) {
   writeThemeSetting(THEME_STORAGE_KEY, preference)
+  try {
+    window.localStorage.setItem(THEME_PREFERENCE_EXPLICIT_STORAGE_KEY, "1")
+  } catch {
+    // Ignore storage write failures and still keep the cookie/snapshot path available.
+  }
+  writeThemeCookie(THEME_PREFERENCE_EXPLICIT_STORAGE_KEY, "1")
+  notifyThemeSettingsChanged()
 }
 
 export function writeStoredThemePreferenceCookie(preference: ThemePreference) {
@@ -744,14 +784,22 @@ export const DEFAULT_THEME_LOCAL_SETTINGS_SNAPSHOT: ThemeLocalSettingsSnapshot =
 }
 
 export interface ThemeDefaultSettings {
+  preference: ThemePreference
   preset: BuiltInThemePreset
   fontSizePreset: FontSizePreset
+  mobilePreset?: BuiltInThemePreset
+  mobileFontSizePreset?: FontSizePreset
 }
 
 export const DEFAULT_THEME_DEFAULT_SETTINGS: ThemeDefaultSettings = {
+  preference: "light",
   preset: "default",
   fontSizePreset: "normal",
+  mobilePreset: "default",
+  mobileFontSizePreset: "normal",
 }
+
+export type PostContentImageMode = "large" | "small" | "auto"
 
 const THEME_PRESET_SOURCE_CONFIGS = {
   default: {
@@ -847,8 +895,12 @@ const THEME_PRESET_SOURCE_CONFIGS = {
 } as const satisfies Record<BuiltInThemePreset, EditableThemePresetDefinition>
 
 export const DEFAULT_THEME_CUSTOMIZATION_SETTINGS: ThemeCustomizationSettings = {
+  defaultPreference: DEFAULT_THEME_DEFAULT_SETTINGS.preference,
   defaultThemePreset: DEFAULT_THEME_DEFAULT_SETTINGS.preset,
   defaultFontSizePreset: DEFAULT_THEME_DEFAULT_SETTINGS.fontSizePreset,
+  defaultMobileThemePreset: DEFAULT_THEME_DEFAULT_SETTINGS.mobilePreset ?? DEFAULT_THEME_DEFAULT_SETTINGS.preset,
+  defaultMobileFontSizePreset: DEFAULT_THEME_DEFAULT_SETTINGS.mobileFontSizePreset ?? DEFAULT_THEME_DEFAULT_SETTINGS.fontSizePreset,
+  postContentImageMode: "auto",
   fontSizePresets: FONT_SIZE_PRESETS,
   themePresets: THEME_PRESET_SOURCE_CONFIGS,
 }
@@ -857,7 +909,10 @@ export const DEFAULT_THEME_RUNTIME_SETTINGS: ThemeRuntimeSettings = buildThemeRu
   DEFAULT_THEME_CUSTOMIZATION_SETTINGS,
 )
 
-export function resolveBuiltInThemePreset(value: string | null | undefined): BuiltInThemePreset {
+export function resolveBuiltInThemePreset(
+  value: string | null | undefined,
+  fallback: BuiltInThemePreset = DEFAULT_THEME_DEFAULT_SETTINGS.preset,
+): BuiltInThemePreset {
   if (value === "mono") {
     return "default"
   }
@@ -870,7 +925,7 @@ export function resolveBuiltInThemePreset(value: string | null | undefined): Bui
     return value as BuiltInThemePreset
   }
 
-  return DEFAULT_THEME_DEFAULT_SETTINGS.preset
+  return fallback
 }
 
 export function normalizeFontSizePresetDefinition(value: unknown, fallback: FontSizePresetDefinition): FontSizePresetDefinition {
@@ -914,10 +969,35 @@ export function resolveThemeCustomizationSettings(value: unknown): ThemeCustomiz
   const rawThemePresets = candidate.themePresets && typeof candidate.themePresets === "object"
     ? candidate.themePresets as Record<string, unknown>
     : {}
+  const defaultThemePreset = resolveBuiltInThemePreset(typeof candidate.defaultThemePreset === "string" ? candidate.defaultThemePreset : null)
+  const defaultFontSizePreset = resolveStoredFontSizePreset(
+    typeof candidate.defaultFontSizePreset === "string" ? candidate.defaultFontSizePreset : null,
+  )
+  const defaultPreference = resolveStoredThemePreference(
+    typeof candidate.defaultPreference === "string"
+      ? candidate.defaultPreference
+      : typeof candidate.defaultThemePreference === "string"
+        ? candidate.defaultThemePreference
+        : null,
+    DEFAULT_THEME_DEFAULT_SETTINGS.preference,
+  )
+  const postContentImageMode = candidate.postContentImageMode === "large" || candidate.postContentImageMode === "small"
+    ? candidate.postContentImageMode
+    : "auto"
 
   return {
-    defaultThemePreset: resolveBuiltInThemePreset(typeof candidate.defaultThemePreset === "string" ? candidate.defaultThemePreset : null),
-    defaultFontSizePreset: resolveStoredFontSizePreset(typeof candidate.defaultFontSizePreset === "string" ? candidate.defaultFontSizePreset : null),
+    defaultPreference,
+    defaultThemePreset,
+    defaultFontSizePreset,
+    defaultMobileThemePreset: resolveBuiltInThemePreset(
+      typeof candidate.defaultMobileThemePreset === "string" ? candidate.defaultMobileThemePreset : null,
+      defaultThemePreset,
+    ),
+    defaultMobileFontSizePreset: resolveStoredFontSizePreset(
+      typeof candidate.defaultMobileFontSizePreset === "string" ? candidate.defaultMobileFontSizePreset : null,
+      defaultFontSizePreset,
+    ),
+    postContentImageMode,
     fontSizePresets: {
       compact: normalizeFontSizePresetDefinition(rawFontSizePresets.compact, DEFAULT_THEME_CUSTOMIZATION_SETTINGS.fontSizePresets.compact),
       normal: normalizeFontSizePresetDefinition(rawFontSizePresets.normal, DEFAULT_THEME_CUSTOMIZATION_SETTINGS.fontSizePresets.normal),
@@ -953,8 +1033,12 @@ export function buildThemePresetDefinition(input: EditableThemePresetDefinition)
 
 export function buildThemeRuntimeSettings(settings: ThemeCustomizationSettings): ThemeRuntimeSettings {
   return {
+    preference: settings.defaultPreference,
     preset: settings.defaultThemePreset,
     fontSizePreset: settings.defaultFontSizePreset,
+    mobilePreset: settings.defaultMobileThemePreset,
+    mobileFontSizePreset: settings.defaultMobileFontSizePreset,
+    postContentImageMode: settings.postContentImageMode,
     customization: settings,
     fontSizePresets: settings.fontSizePresets,
     themePresets: {
@@ -968,7 +1052,7 @@ export function buildThemeRuntimeSettings(settings: ThemeCustomizationSettings):
 }
 
 function resolveThemeRuntimeSettings(settings?: ThemeRuntimeSettings | ThemeCustomizationSettings | ThemeDefaultSettings): ThemeRuntimeSettings {
-  if (settings && "themePresets" in settings && "fontSizePresets" in settings) {
+  if (settings && "preset" in settings && "fontSizePreset" in settings && "themePresets" in settings && "fontSizePresets" in settings) {
     return settings as ThemeRuntimeSettings
   }
 
@@ -979,19 +1063,38 @@ function resolveThemeRuntimeSettings(settings?: ThemeRuntimeSettings | ThemeCust
   if (settings && "preset" in settings && "fontSizePreset" in settings) {
     return buildThemeRuntimeSettings(resolveThemeCustomizationSettings({
       ...DEFAULT_THEME_CUSTOMIZATION_SETTINGS,
+      defaultPreference: settings.preference,
       defaultThemePreset: settings.preset,
       defaultFontSizePreset: settings.fontSizePreset,
+      defaultMobileThemePreset: settings.mobilePreset ?? settings.preset,
+      defaultMobileFontSizePreset: settings.mobileFontSizePreset ?? settings.fontSizePreset,
     }))
   }
 
   return DEFAULT_THEME_RUNTIME_SETTINGS
 }
 
-export function getThemeDefaultsFromRuntime(settings: ThemeRuntimeSettings): ThemeDefaultSettings {
+export function getThemeDefaultsFromRuntime(
+  settings: ThemeRuntimeSettings,
+  options: { device?: ThemeDefaultDevice } = {},
+): ThemeDefaultSettings {
+  const useMobileDefaults = options.device === "mobile"
+
   return {
-    preset: settings.preset,
-    fontSizePreset: settings.fontSizePreset,
+    preference: settings.preference,
+    preset: useMobileDefaults ? settings.mobilePreset : settings.preset,
+    fontSizePreset: useMobileDefaults ? settings.mobileFontSizePreset : settings.fontSizePreset,
+    mobilePreset: settings.mobilePreset,
+    mobileFontSizePreset: settings.mobileFontSizePreset,
   }
+}
+
+export function getThemeDefaultsForCurrentDevice(
+  settings: ThemeRuntimeSettings | ThemeCustomizationSettings | ThemeDefaultSettings = DEFAULT_THEME_RUNTIME_SETTINGS,
+): ThemeDefaultSettings {
+  return getThemeDefaultsFromRuntime(resolveThemeRuntimeSettings(settings), {
+    device: resolveThemeDefaultDeviceFromViewport(),
+  })
 }
 
 let cachedThemeLocalSettingsSnapshot: ThemeLocalSettingsSnapshot = DEFAULT_THEME_LOCAL_SETTINGS_SNAPSHOT
@@ -1002,22 +1105,35 @@ export function readThemeLocalSettingsSnapshotFromStorage(settings: ThemeRuntime
   }
 
   const runtime = resolveThemeRuntimeSettings(settings)
+  const deviceDefaults = getThemeDefaultsFromRuntime(runtime, {
+    device: resolveThemeDefaultDeviceFromViewport(),
+  })
 
-  const preferenceFromCookie = readThemeCookieValue(THEME_STORAGE_KEY)
+  const preferenceExplicitFromCookie = readThemeCookieValue(THEME_PREFERENCE_EXPLICIT_STORAGE_KEY) === "1"
+  const preferenceFromCookie = preferenceExplicitFromCookie ? readThemeCookieValue(THEME_STORAGE_KEY) : null
   const presetFromCookie = readThemeCookieValue(THEME_PRESET_STORAGE_KEY)
   const fontSizePresetFromCookie = readThemeCookieValue(FONT_SIZE_PRESET_STORAGE_KEY)
 
-  syncThemeSettingFromCookie(THEME_STORAGE_KEY, preferenceFromCookie)
   syncThemeSettingFromCookie(THEME_PRESET_STORAGE_KEY, presetFromCookie)
   syncThemeSettingFromCookie(FONT_SIZE_PRESET_STORAGE_KEY, fontSizePresetFromCookie)
 
-  const preference = (() => {
+  const preferenceFromStorage = (() => {
     try {
-      return window.localStorage.getItem(THEME_STORAGE_KEY) ?? preferenceFromCookie
+      return window.localStorage.getItem(THEME_STORAGE_KEY)
     } catch {
-      return preferenceFromCookie
+      return null
     }
   })()
+  const preferenceExplicitFromStorage = (() => {
+    try {
+      return window.localStorage.getItem(THEME_PREFERENCE_EXPLICIT_STORAGE_KEY) === "1"
+    } catch {
+      return false
+    }
+  })()
+  const preference = preferenceExplicitFromStorage || preferenceExplicitFromCookie
+    ? preferenceFromStorage ?? preferenceFromCookie
+    : null
   const preset = (() => {
     try {
       return window.localStorage.getItem(THEME_PRESET_STORAGE_KEY) ?? presetFromCookie
@@ -1034,9 +1150,9 @@ export function readThemeLocalSettingsSnapshotFromStorage(settings: ThemeRuntime
   })()
 
   return {
-    preference: resolveStoredThemePreference(preference),
-    preset: resolveStoredThemePreset(preset ?? runtime.preset, runtime.preset),
-    fontSizePreset: resolveStoredFontSizePreset(fontSizePreset ?? runtime.fontSizePreset),
+    preference: resolveStoredThemePreference(preference, deviceDefaults.preference),
+    preset: resolveStoredThemePreset(preset, deviceDefaults.preset),
+    fontSizePreset: resolveStoredFontSizePreset(fontSizePreset, deviceDefaults.fontSizePreset),
     customThemeConfig: readStoredCustomThemeConfig(),
   }
 }
@@ -1078,6 +1194,7 @@ export function subscribeThemeSettings(onStoreChange: () => void) {
   const handleStorage = (event: StorageEvent) => {
     if (
       event.key === THEME_STORAGE_KEY
+      || event.key === THEME_PREFERENCE_EXPLICIT_STORAGE_KEY
       || event.key === THEME_PRESET_STORAGE_KEY
       || event.key === FONT_SIZE_PRESET_STORAGE_KEY
       || event.key === CUSTOM_THEME_STORAGE_KEY
@@ -1089,10 +1206,15 @@ export function subscribeThemeSettings(onStoreChange: () => void) {
 
   window.addEventListener(THEME_SETTINGS_CHANGE_EVENT, handleChange)
   window.addEventListener("storage", handleStorage)
+  const mobileMediaQuery = typeof window.matchMedia === "function"
+    ? window.matchMedia(`(max-width: ${THEME_MOBILE_BREAKPOINT - 1}px)`)
+    : null
+  mobileMediaQuery?.addEventListener("change", handleChange)
 
   return () => {
     window.removeEventListener(THEME_SETTINGS_CHANGE_EVENT, handleChange)
     window.removeEventListener("storage", handleStorage)
+    mobileMediaQuery?.removeEventListener("change", handleChange)
   }
 }
 
@@ -1118,12 +1240,12 @@ export function getThemePresetDisplayMeta(
   return resolveThemeRuntimeSettings(settings).themePresets[preset]
 }
 
-export function resolveStoredThemePreference(value: string | null | undefined): ThemePreference {
+export function resolveStoredThemePreference(value: string | null | undefined, fallback: ThemePreference = "light"): ThemePreference {
   if (value === "dark" || value === "light" || value === "system") {
     return value
   }
 
-  return "light"
+  return fallback
 }
 
 export function resolveStoredThemePreset(
@@ -1134,15 +1256,18 @@ export function resolveStoredThemePreset(
     return "custom"
   }
 
-  return resolveBuiltInThemePreset(value ?? fallback)
+  return resolveBuiltInThemePreset(value, fallback)
 }
 
-export function resolveStoredFontSizePreset(value: string | null | undefined): FontSizePreset {
+export function resolveStoredFontSizePreset(
+  value: string | null | undefined,
+  fallback: FontSizePreset = DEFAULT_THEME_DEFAULT_SETTINGS.fontSizePreset,
+): FontSizePreset {
   if (value === "compact" || value === "normal" || value === "relaxed") {
     return value
   }
 
-  return "normal"
+  return fallback
 }
 
 export interface ThemeDocumentProps {
@@ -1153,19 +1278,29 @@ export interface ThemeDocumentProps {
   rootStyle: Record<string, string>
 }
 
+export interface ThemeDocumentResolveOptions {
+  device?: ThemeDefaultDevice
+}
+
 export function resolveThemeDocumentPropsFromCookieString(
   cookieString: string | null | undefined,
   settings: ThemeRuntimeSettings | ThemeCustomizationSettings | ThemeDefaultSettings = DEFAULT_THEME_RUNTIME_SETTINGS,
+  options: ThemeDocumentResolveOptions = {},
 ): ThemeDocumentProps {
   const runtime = resolveThemeRuntimeSettings(settings)
-  const resolvedPreference = resolveStoredThemePreference(readCookieValue(cookieString ?? "", THEME_STORAGE_KEY))
-  const resolvedPreset = resolveStoredThemePreset(readCookieValue(cookieString ?? "", THEME_PRESET_STORAGE_KEY), runtime.preset)
-  const resolvedFontSizePreset = resolveStoredFontSizePreset(readCookieValue(cookieString ?? "", FONT_SIZE_PRESET_STORAGE_KEY) ?? runtime.fontSizePreset)
+  const deviceDefaults = getThemeDefaultsFromRuntime(runtime, { device: options.device })
+  const themePreferenceExplicitCookie = readCookieValue(cookieString ?? "", THEME_PREFERENCE_EXPLICIT_STORAGE_KEY) === "1"
+  const themePreferenceCookie = themePreferenceExplicitCookie ? readCookieValue(cookieString ?? "", THEME_STORAGE_KEY) : null
+  const themePresetCookie = readCookieValue(cookieString ?? "", THEME_PRESET_STORAGE_KEY)
+  const fontSizePresetCookie = readCookieValue(cookieString ?? "", FONT_SIZE_PRESET_STORAGE_KEY)
+  const resolvedPreference = resolveStoredThemePreference(themePreferenceCookie, deviceDefaults.preference)
+  const resolvedPreset = resolveStoredThemePreset(themePresetCookie, deviceDefaults.preset)
+  const resolvedFontSizePreset = resolveStoredFontSizePreset(fontSizePresetCookie, deviceDefaults.fontSizePreset)
   const requiresBootGuard = resolvedPreference === "system"
     || resolvedPreset === "custom"
-    || !readCookieValue(cookieString ?? "", THEME_STORAGE_KEY)
-    || !readCookieValue(cookieString ?? "", THEME_PRESET_STORAGE_KEY)
-    || !readCookieValue(cookieString ?? "", FONT_SIZE_PRESET_STORAGE_KEY)
+    || !themePreferenceCookie
+    || !themePresetCookie
+    || !fontSizePresetCookie
 
   if (requiresBootGuard || (resolvedPreference !== "light" && resolvedPreference !== "dark")) {
     return {

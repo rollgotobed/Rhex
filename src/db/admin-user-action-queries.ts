@@ -2,15 +2,18 @@ import { UserRole, UserStatus } from "@/db/types"
 
 import { prisma } from "@/db/client"
 
-export function updateUserStatus(userId: number, status: UserStatus, statusExpiresAt?: Date | null) {
-  const shouldInvalidateSessions = status === UserStatus.BANNED || status === UserStatus.INACTIVE
+export function updateUserStatus(userId: number, status: UserStatus, statusExpiresAt?: Date | null, statusReason?: string | null) {
+  const shouldStoreReason = status === UserStatus.MUTED || status === UserStatus.BANNED
 
   return prisma.user.update({
     where: { id: userId },
     data: {
       status,
-      statusExpiresAt: status === UserStatus.MUTED || status === UserStatus.BANNED ? statusExpiresAt ?? null : null,
-      ...(shouldInvalidateSessions ? { sessionInvalidBefore: new Date() } : {}),
+      statusExpiresAt: shouldStoreReason ? statusExpiresAt ?? null : null,
+      statusReason: shouldStoreReason ? (statusReason?.trim() || null) : null,
+      // A status change must take effect for every existing session, including
+      // muted accounts whose stale UI/session could otherwise keep operating.
+      sessionInvalidBefore: new Date(),
     },
   })
 }
@@ -21,8 +24,16 @@ export function updateUserRole(userId: number, role: UserRole, status?: UserStat
     data: {
       role,
       status,
-      ...(status ? { statusExpiresAt: null } : {}),
+      ...(status ? { statusExpiresAt: null, statusReason: null } : {}),
+      sessionInvalidBefore: new Date(),
     },
+  })
+}
+
+export function invalidateUserSessions(userId: number) {
+  return prisma.user.update({
+    where: { id: userId },
+    data: { sessionInvalidBefore: new Date() },
   })
 }
 
@@ -93,8 +104,21 @@ export function findUserUsername(userId: number) {
 export function findUserStatus(userId: number) {
   return prisma.user.findUnique({
     where: { id: userId },
-    select: { role: true, status: true, statusExpiresAt: true },
+    select: { role: true, status: true, statusExpiresAt: true, statusReason: true },
   })
+}
+
+export async function findFounderAdminId() {
+  const founder = await prisma.user.findFirst({
+    where: { role: UserRole.ADMIN },
+    orderBy: [
+      { createdAt: "asc" },
+      { id: "asc" },
+    ],
+    select: { id: true },
+  })
+
+  return founder?.id ?? null
 }
 
 export function updateUserPasswordHash(userId: number, passwordHash: string) {
@@ -129,6 +153,8 @@ export function promoteUserToAdmin(userId: number) {
         role: UserRole.ADMIN,
         status: UserStatus.ACTIVE,
         statusExpiresAt: null,
+        statusReason: null,
+        sessionInvalidBefore: new Date(),
       },
     })
     await tx.moderatorZoneScope.deleteMany({ where: { moderatorId: userId } })
@@ -142,8 +168,10 @@ export function demoteUserToUser(userId: number) {
       where: { id: userId },
       data: {
         role: UserRole.USER,
+        sessionInvalidBefore: new Date(),
       },
     })
+    await tx.adminPermissionGrant.deleteMany({ where: { userId } })
     await tx.moderatorZoneScope.deleteMany({ where: { moderatorId: userId } })
     await tx.moderatorBoardScope.deleteMany({ where: { moderatorId: userId } })
   })

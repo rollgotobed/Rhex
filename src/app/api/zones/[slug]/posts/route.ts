@@ -3,6 +3,7 @@ import { buildHookedPostStreamDisplayItems } from "@/lib/addon-feed-posts"
 import { getCurrentUser } from "@/lib/auth"
 import { checkBoardPermission } from "@/lib/board-access"
 import { normalizeTaxonomyPostSort } from "@/lib/forum-taxonomy-sort"
+import { resolveContentVisibleAdminActor } from "@/lib/admin-scope-permissions"
 import { DEFAULT_ALLOWED_POST_TYPES } from "@/lib/post-types"
 import { getSiteSettings } from "@/lib/site-settings"
 import { getZoneBySlug, getZonePosts } from "@/lib/zones"
@@ -55,17 +56,24 @@ export const GET = createRouteHandler(async ({ request, routeContext }) => {
     minViewVipLevel: zone.minViewVipLevel ?? 0,
     minPostVipLevel: 0,
     minReplyVipLevel: 0,
+    postRequiredVerificationTypeIds: [],
+    postRequiredBadgeIds: [],
+    replyRequiredVerificationTypeIds: [],
+    replyRequiredBadgeIds: [],
     requirePostReview: zone.requirePostReview ?? false,
     requireCommentReview: zone.requireCommentReview ?? false,
     showInHomeFeed: true,
-  }, "view")
+  }, "view", settings.pointName)
 
   if (!permission.allowed) {
     apiError(403, permission.message || "当前没有访问权限")
   }
 
   const currentSort = parseSort(request)
-  const result = await getZonePosts(slug, parsePage(request), settings.zonePostPageSize, currentSort)
+  const result = await getZonePosts(slug, parsePage(request), settings.zonePostPageSize, currentSort, {
+    userId: currentUser?.id ?? null,
+    adminActor: await resolveContentVisibleAdminActor(currentUser),
+  })
 
   return apiSuccess({
     ...result,

@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto"
 
+import { prisma } from "@/db/client"
+
+import { revalidateTag, unstable_cache } from "next/cache"
+
 export { SelfServeAdsIntroPage } from "@/components/self-serve-ads-intro-page"
 export { SelfServeAdsPurchasePage } from "@/components/self-serve-ads-purchase-page"
 export { SelfServeAdsSidebar } from "@/components/self-serve-ads-sidebar"
@@ -8,19 +12,29 @@ export { getSelfServeAdsAppConfig, updateSelfServeAdsAppConfig } from "@/lib/app
 import { countPendingSelfServeOrders, findSelfServeApprovedAds, findSelfServeOrderById, findSelfServeOrdersForAdmin, updateSelfServeOrder } from "@/db/self-serve-ads"
 import { createSystemNotification, submitSelfServeAdOrderTransaction } from "@/db/self-serve-ads-write-queries"
 
+import { ensureAdminActorPermission } from "@/lib/admin-scope-permissions"
 import { getCurrentUser } from "@/lib/auth"
 import { getSelfServeAdsAppConfig as loadSelfServeAdsAppConfig } from "@/lib/app-config"
 import { enforceSensitiveText } from "@/lib/content-safety"
 import { serializeDateTime } from "@/lib/formatters"
+import { requireSiteAdminActor } from "@/lib/moderator-permissions"
 import { buildSelfServeAdPriceMap, getSelfServeAdPrice, toSelfServeAdConfig, validateSelfServeAdPurchaseDraft } from "@/lib/self-serve-ads.shared"
 
 import { normalizeNonNegativeInteger, normalizePositiveInteger, normalizeTrimmedText } from "@/lib/shared/normalizers"
 
 import type { SelfServeAdItem, SelfServeAdPurchaseDraft, SelfServeAdSlotType, SelfServeAdsPanelData } from "@/lib/self-serve-ads.shared"
-import { getSiteSettings } from "@/lib/site-settings"
+import { getSiteSettings, SITE_SETTINGS_CACHE_TAG } from "@/lib/site-settings"
+
+export const SELF_SERVE_ADS_CACHE_TAG = "self-serve-ads"
 
 
-
+async function ensureCanManageSelfServeAdsAdmin() {
+  await ensureAdminActorPermission(
+    await requireSiteAdminActor(),
+    "admin.apps.manage",
+    "无权限管理自助广告",
+  )
+}
 
 function buildPlaceholder(slotType: SelfServeAdSlotType, slotIndex: number): SelfServeAdItem {
 
@@ -56,7 +70,7 @@ function mergeSlots(slotType: SelfServeAdSlotType, slotCount: number, approved: 
   return Array.from({ length: slotCount }, (_, index) => grouped.get(index) ?? buildPlaceholder(slotType, index))
 }
 
-export async function getSelfServeAdsPanelData(): Promise<SelfServeAdsPanelData | null> {
+async function readSelfServeAdsPanelData(): Promise<SelfServeAdsPanelData | null> {
   const [appConfig, settings] = await Promise.all([loadSelfServeAdsAppConfig(), getSiteSettings()])
   const config = toSelfServeAdConfig(appConfig)
   if (!config.enabled) return null
@@ -71,6 +85,27 @@ export async function getSelfServeAdsPanelData(): Promise<SelfServeAdsPanelData 
     imageSlots: mergeSlots("IMAGE", config.imageSlotCount, approved),
     textSlots: mergeSlots("TEXT", config.textSlotCount, approved),
     prices: buildSelfServeAdPriceMap(config),
+  }
+}
+
+const getPersistentSelfServeAdsPanelData = unstable_cache(
+  readSelfServeAdsPanelData,
+  ["self-serve-ads:panel"],
+  {
+    tags: [SELF_SERVE_ADS_CACHE_TAG, SITE_SETTINGS_CACHE_TAG],
+    revalidate: 60,
+  },
+)
+
+export async function getSelfServeAdsPanelData(): Promise<SelfServeAdsPanelData | null> {
+  return getPersistentSelfServeAdsPanelData()
+}
+
+export function revalidateSelfServeAdsCache() {
+  try {
+    revalidateTag(SELF_SERVE_ADS_CACHE_TAG, { expire: 0 })
+  } catch {
+    // Ignore when called outside a Next.js request context.
   }
 }
 
@@ -130,6 +165,8 @@ export async function submitSelfServeAdOrder(input: SelfServeAdPurchaseDraft) {
 }
 
 export async function getSelfServeAdsAdminData() {
+  await ensureCanManageSelfServeAdsAdmin()
+
   const [appConfig, settings, items, pendingCount] = await Promise.all([
     loadSelfServeAdsAppConfig(),
     getSiteSettings(),
@@ -160,6 +197,8 @@ export async function reviewSelfServeAdOrder(input: {
   backgroundColor?: string
   durationMonths?: number
 }) {
+  await ensureCanManageSelfServeAdsAdmin()
+
   const existing = await findSelfServeOrderById(input.id)
   if (!existing) throw new Error("广告订单不存在")
 
@@ -189,7 +228,55 @@ export async function reviewSelfServeAdOrder(input: {
     const startsAt = new Date()
     const endsAt = new Date(startsAt)
     endsAt.setMonth(endsAt.getMonth() + durationMonths)
-    const updated = await updateSelfServeOrder(existing.id, { slotIndex, title: sanitizedTitle, linkUrl, imageUrl, textColor, backgroundColor, durationMonths, status: "APPROVED", reviewNote, startsAt, endsAt })
+    const updated = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`self-serve-ads:slot:${existing.appCode}:${existing.slotType}:${slotIndex}`}))`
+
+      const latest = await tx.selfServeAdOrder.findUnique({
+        where: { id: existing.id },
+        select: { id: true, status: true },
+      })
+      if (!latest) {
+        throw new Error("广告订单不存在")
+      }
+      if (latest.status !== "PENDING") {
+        throw new Error("广告订单状态已变更，请刷新后再试")
+      }
+
+      const occupied = await tx.selfServeAdOrder.findFirst({
+        where: {
+          appCode: existing.appCode,
+          slotType: existing.slotType,
+          slotIndex,
+          status: "APPROVED",
+          id: { not: existing.id },
+          AND: [
+            { OR: [{ startsAt: null }, { startsAt: { lte: startsAt } }] },
+            { OR: [{ endsAt: null }, { endsAt: { gte: startsAt } }] },
+          ],
+        },
+        select: { id: true },
+      })
+      if (occupied) {
+        throw new Error("该广告位已被租用，请调整广告位后再审核")
+      }
+
+      return tx.selfServeAdOrder.update({
+        where: { id: existing.id },
+        data: {
+          slotIndex,
+          title: sanitizedTitle,
+          linkUrl,
+          imageUrl,
+          textColor,
+          backgroundColor,
+          durationMonths,
+          status: "APPROVED",
+          reviewNote,
+          startsAt,
+          endsAt,
+        },
+      })
+    })
     await createSystemNotification({
       userId: existing.userId,
       relatedId: existing.id,

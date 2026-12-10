@@ -4,6 +4,7 @@ import { prisma } from "@/db/client"
 import { apiError, apiSuccess, createUserRouteHandler, readJsonBody, requireStringField } from "@/lib/api-route"
 import { createSystemNotification } from "@/lib/notification-writes"
 import { applyPointDelta, prepareScopedPointDelta } from "@/lib/point-center"
+import { revalidatePostCommentCache, revalidatePostDataCache } from "@/lib/post-detail-cache"
 import { getSiteSettings } from "@/lib/site-settings"
 
 export const POST = createUserRouteHandler(async ({ request, currentUser }) => {
@@ -54,19 +55,32 @@ export const POST = createUserRouteHandler(async ({ request, currentUser }) => {
       apiError(400, "不能采纳自己的回复")
     }
 
+    // Claim the unanswered bounty before mutating the comment or awarding
+    // points. The conditional update makes concurrent accept requests race on
+    // the database state instead of allowing both settlements to proceed.
+    const accepted = await tx.post.updateMany({
+      where: {
+        id: postId,
+        authorId: currentUser.id,
+        type: "BOUNTY",
+        status: PostStatus.NORMAL,
+        acceptedCommentId: null,
+      },
+      data: {
+        acceptedCommentId: commentId,
+        bountyAwardedAt: new Date(),
+      },
+    })
+
+    if (accepted.count === 0) {
+      apiError(400, "该悬赏帖已采纳答案或状态已变更")
+    }
+
     await tx.comment.update({
       where: { id: commentId },
       data: {
         isAcceptedAnswer: true,
         acceptedAt: new Date(),
-      },
-    })
-
-    await tx.post.update({
-      where: { id: postId },
-      data: {
-        acceptedCommentId: commentId,
-        bountyAwardedAt: new Date(),
       },
     })
 
@@ -119,10 +133,16 @@ export const POST = createUserRouteHandler(async ({ request, currentUser }) => {
       content: `你的回复已被采纳为悬赏帖答案${post.bountyPoints ? `，奖励基准为 ${post.bountyPoints} ${settings.pointName}` : ""}。`,
     })
 
-    return Math.max(0, preparedReward?.finalDelta ?? 0)
+    return {
+      reward: Math.max(0, preparedReward?.finalDelta ?? 0),
+      answerUserId: comment.userId,
+    }
   })
 
-  return apiSuccess(undefined, `已采纳答案，奖励 ${result} ${settings.pointName}`)
+  revalidatePostDataCache({ postId })
+  revalidatePostCommentCache({ postId })
+
+  return apiSuccess(undefined, `已采纳答案，奖励 ${result.reward} ${settings.pointName}`)
 }, {
   errorMessage: "采纳答案失败",
   logPrefix: "[api/posts/accept-answer] unexpected error",

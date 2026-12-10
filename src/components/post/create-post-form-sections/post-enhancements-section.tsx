@@ -1,13 +1,25 @@
 "use client"
 
-import { useState, type ReactNode } from "react"
 import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react"
+import {
+  GripVertical,
   ImageIcon,
   Info,
   Loader2,
   MessageSquareLock,
+  PanelRightClose,
   PanelRightOpen,
   Paperclip,
+  RotateCcw,
   Sparkles,
 } from "lucide-react"
 
@@ -19,7 +31,44 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { cn } from "@/lib/utils"
+import { formatCompactPointValue } from "@/lib/formatters"
+import {
+  clampFloatingPanelPosition,
+  type FloatingPanelPosition,
+} from "@/lib/floating-panel-position"
 import { getPostRewardPoolModeLabel } from "@/lib/post-reward-pool-config"
+
+const DESKTOP_PANEL_STORAGE_KEY = "post-enhancements-panel-position"
+const DESKTOP_PANEL_COLLAPSED_STORAGE_KEY = "post-enhancements-panel-collapsed"
+const DESKTOP_PANEL_WIDTH = 202
+const DESKTOP_PANEL_MARGIN = 12
+const DESKTOP_PANEL_DEFAULT_TOP = 112
+
+type DesktopPanelPosition = FloatingPanelPosition
+
+function getDesktopPanelMinimumTop() {
+  if (typeof window === "undefined") {
+    return DESKTOP_PANEL_MARGIN
+  }
+
+  const header = Array.from(document.querySelectorAll<HTMLElement>("header")).find((element) => {
+    const style = window.getComputedStyle(element)
+    const rect = element.getBoundingClientRect()
+    return (style.position === "fixed" || style.position === "sticky")
+      && rect.top <= DESKTOP_PANEL_MARGIN
+      && rect.bottom > 0
+      && rect.width >= window.innerWidth / 2
+  })
+
+  if (!header) {
+    return DESKTOP_PANEL_MARGIN
+  }
+
+  return Math.max(
+    DESKTOP_PANEL_MARGIN,
+    Math.ceil(header.getBoundingClientRect().bottom) + DESKTOP_PANEL_MARGIN,
+  )
+}
 
 function DesktopActionCard({
   icon,
@@ -157,12 +206,12 @@ function RewardPoolSummary({
         <>
           <p>
             当前已配置为聚宝盆：发帖时投入{" "}
-            {jackpotInitialPoints || postJackpotMinInitialPoints} {pointName}{" "}
+            {formatCompactPointValue(Number(jackpotInitialPoints) || postJackpotMinInitialPoints)} {pointName}{" "}
             作为初始积分。
           </p>
           <p>
-            首个有效回复会追加 {postJackpotReplyIncrementPoints} {pointName}
-            并按 {postJackpotHitProbability}% 概率抽奖，后续回复改为随机小额追加且中奖概率递减。
+            首个有效回复会追加 {formatCompactPointValue(postJackpotReplyIncrementPoints)} {pointName}
+            并按 {postJackpotHitProbability}% 概率抽奖{postJackpotHitProbability >= 100 ? "，有效回复会必中。" : "，后续回复改为随机小额追加且中奖概率递减。"}
           </p>
         </>
       ) : (
@@ -178,7 +227,7 @@ function RewardPoolSummary({
           </p>
           <p>
             {redPacketGrantMode === "FIXED"
-              ? `固定红包总计需要 ${fixedRedPacketTotalPoints ?? 0} ${pointName}。`
+              ? `固定红包总计需要 ${formatCompactPointValue(fixedRedPacketTotalPoints ?? 0)} ${pointName}。`
               : "拼手气红包要求总积分不小于份数。"}
           </p>
         </>
@@ -252,6 +301,41 @@ export function PostEnhancementsSection({
   actions,
 }: PostEnhancementsSectionProps) {
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false)
+  const [desktopPanelCollapsed, setDesktopPanelCollapsed] = useState<boolean | null>(null)
+  const [desktopPanelPositionOverride, setDesktopPanelPosition] = useState<DesktopPanelPosition | null>(null)
+  const desktopPanelRef = useRef<HTMLDivElement | null>(null)
+  const desktopPanelStorageSnapshot = useSyncExternalStore(
+    () => () => undefined,
+    () => `${window.localStorage.getItem(DESKTOP_PANEL_STORAGE_KEY) ?? ""}\u0000${window.localStorage.getItem(DESKTOP_PANEL_COLLAPSED_STORAGE_KEY) ?? ""}`,
+    () => "",
+  )
+  const persistedDesktopPanelPreferences = useMemo(() => {
+    const [storedPosition, storedCollapsed] = desktopPanelStorageSnapshot.split("\u0000")
+    let position: DesktopPanelPosition | null = null
+
+    if (storedPosition) {
+      try {
+        const parsedPosition = JSON.parse(storedPosition) as Partial<DesktopPanelPosition>
+        if (typeof parsedPosition.left === "number" && typeof parsedPosition.top === "number") {
+          position = parsedPosition as DesktopPanelPosition
+        }
+      } catch {
+        window.localStorage.removeItem(DESKTOP_PANEL_STORAGE_KEY)
+      }
+    }
+
+    return {
+      position,
+      collapsed: storedCollapsed === "true",
+    }
+  }, [desktopPanelStorageSnapshot])
+  const desktopPanelDragRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    startLeft: number
+    startTop: number
+  } | null>(null)
   const {
     finalTags,
     autoExtractedTags,
@@ -282,7 +366,7 @@ export function PostEnhancementsSection({
   const rewardPoolDesktopSummary = redPacketEnabled
     ? redPacketMode === "JACKPOT"
       ? `${getPostRewardPoolModeLabel(redPacketMode)} / 初始 ${
-          jackpotInitialPoints || postJackpotMinInitialPoints
+          formatCompactPointValue(Number(jackpotInitialPoints) || postJackpotMinInitialPoints)
         }`
       : `${getPostRewardPoolModeLabel(redPacketMode)} / ${
           redPacketTriggerType === "REPLY"
@@ -308,7 +392,7 @@ export function PostEnhancementsSection({
   const loginSummary = loginUnlockContent.trim() ? "已配置" : "未配置"
   const replySummary = replyUnlockContent.trim() ? "已配置" : "未配置"
   const purchaseSummary = purchaseUnlockContent.trim()
-    ? `￥${purchasePrice || 0} / ${pointName}`
+    ? `${formatCompactPointValue(Number(purchasePrice) || 0)} / ${pointName}`
     : "未配置"
   const viewLevelSummary = Number(minViewVipLevel) > 0
     ? `VIP${Number(minViewVipLevel)}${
@@ -317,7 +401,7 @@ export function PostEnhancementsSection({
     : Number(minViewLevel) > 0
       ? `Lv.${Number(minViewLevel)}`
       : "公开可见"
-  const mobileConfiguredCount = [
+  const configuredCount = [
     finalTags.length > 0,
     redPacketEnabled,
     attachmentCount > 0,
@@ -332,6 +416,141 @@ export function PostEnhancementsSection({
     setMobilePanelOpen(false)
     action()
   }
+  const getDefaultDesktopPanelPosition = () => {
+    if (typeof window === "undefined") {
+      return { left: 0, top: DESKTOP_PANEL_DEFAULT_TOP }
+    }
+
+    return {
+      left: window.innerWidth - DESKTOP_PANEL_WIDTH - DESKTOP_PANEL_MARGIN,
+      top: DESKTOP_PANEL_DEFAULT_TOP,
+    }
+  }
+  const clampDesktopPanelPosition = (position: DesktopPanelPosition) => {
+    if (typeof window === "undefined") {
+      return position
+    }
+
+    const panelWidth = desktopPanelRef.current?.offsetWidth ?? DESKTOP_PANEL_WIDTH
+    const panelHeight = desktopPanelRef.current?.offsetHeight ?? 420
+    return clampFloatingPanelPosition(position, {
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      panelWidth,
+      panelHeight,
+      margin: DESKTOP_PANEL_MARGIN,
+      minimumTop: getDesktopPanelMinimumTop(),
+    })
+  }
+  const desktopPanelPosition = desktopPanelPositionOverride
+    ?? (persistedDesktopPanelPreferences.position
+      ? clampDesktopPanelPosition(persistedDesktopPanelPreferences.position)
+      : null)
+  const isDesktopPanelCollapsed = desktopPanelCollapsed ?? persistedDesktopPanelPreferences.collapsed
+
+  const resetDesktopPanelPosition = () => {
+    const nextPosition = clampDesktopPanelPosition(getDefaultDesktopPanelPosition())
+    setDesktopPanelPosition(nextPosition)
+    window.localStorage.removeItem(DESKTOP_PANEL_STORAGE_KEY)
+  }
+  const collapseDesktopPanel = () => {
+    const currentPosition = desktopPanelPosition ?? getDefaultDesktopPanelPosition()
+    setDesktopPanelPosition(
+      clampDesktopPanelPosition({
+        left: window.innerWidth - DESKTOP_PANEL_WIDTH - DESKTOP_PANEL_MARGIN,
+        top: currentPosition.top,
+      }),
+    )
+    desktopPanelDragRef.current = null
+    setDesktopPanelCollapsed(true)
+  }
+  const handleDesktopPanelPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) {
+      return
+    }
+
+    const position = desktopPanelPosition ?? clampDesktopPanelPosition(getDefaultDesktopPanelPosition())
+    desktopPanelDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startLeft: position.left,
+      startTop: position.top,
+    }
+    setDesktopPanelPosition(position)
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // Synthetic pointer events in tests may not have an active pointer to capture.
+    }
+  }
+  const handleDesktopPanelPointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = desktopPanelDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return
+    }
+
+    event.preventDefault()
+    setDesktopPanelPosition(
+      clampDesktopPanelPosition({
+        left: drag.startLeft + event.clientX - drag.startX,
+        top: drag.startTop + event.clientY - drag.startY,
+      }),
+    )
+  }
+  const handleDesktopPanelPointerEnd = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = desktopPanelDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) {
+      return
+    }
+
+    desktopPanelDragRef.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+  }
+  const desktopPanelStyle = desktopPanelPosition
+    ? ({
+        left: desktopPanelPosition.left,
+        top: desktopPanelPosition.top,
+      } satisfies CSSProperties)
+    : undefined
+  const desktopDockStyle = desktopPanelPosition
+    ? ({
+        top: desktopPanelPosition.top,
+      } satisfies CSSProperties)
+    : undefined
+
+  useEffect(() => {
+    function handleResize() {
+      setDesktopPanelPosition((current) =>
+        clampDesktopPanelPosition(current ?? desktopPanelPosition ?? getDefaultDesktopPanelPosition()),
+      )
+    }
+
+    window.addEventListener("resize", handleResize)
+    return () => window.removeEventListener("resize", handleResize)
+  }, [desktopPanelPosition])
+
+  useEffect(() => {
+    if (!desktopPanelPosition) {
+      return
+    }
+
+    window.localStorage.setItem(
+      DESKTOP_PANEL_STORAGE_KEY,
+      JSON.stringify(desktopPanelPosition),
+    )
+  }, [desktopPanelPosition])
+
+  useEffect(() => {
+    if (isDesktopPanelCollapsed) {
+      window.localStorage.setItem(DESKTOP_PANEL_COLLAPSED_STORAGE_KEY, "true")
+      return
+    }
+
+    window.localStorage.removeItem(DESKTOP_PANEL_COLLAPSED_STORAGE_KEY)
+  }, [isDesktopPanelCollapsed])
 
   return (
     <div
@@ -350,9 +569,9 @@ export function PostEnhancementsSection({
           className="fixed right-3 top-1/2 z-30 inline-flex h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-background/92 text-foreground shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-md transition-transform hover:scale-[1.03] active:scale-[0.98]"
         >
           <PanelRightOpen className="h-5 w-5" />
-          {mobileConfiguredCount > 0 ? (
+          {configuredCount > 0 ? (
             <span className="absolute -right-1 -top-1 inline-flex min-h-5 min-w-5 items-center justify-center rounded-full bg-foreground px-1 text-[10px] font-semibold leading-none text-background">
-              {mobileConfiguredCount > 9 ? "9+" : mobileConfiguredCount}
+              {configuredCount > 9 ? "9+" : configuredCount}
             </span>
           ) : null}
         </button>
@@ -538,117 +757,178 @@ export function PostEnhancementsSection({
           </div>
         ) : null}
 
-        <div className="pointer-events-none fixed left-[calc(50%+444px)] top-28 z-30 w-[202px]">
-          <div className="pointer-events-auto space-y-2 rounded-xl border border-border bg-background/88 p-2.5 shadow-[0_20px_48px_rgba(0,0,0,0.18)] backdrop-blur-md">
-            <div className="px-1">
-              <p className="text-[10px] font-medium tracking-[0.12em] text-muted-foreground">
-                功能区
-              </p>
+        {isDesktopPanelCollapsed ? (
+          <button
+            type="button"
+            aria-label="展开功能区"
+            title="展开功能区"
+            onClick={() => setDesktopPanelCollapsed(false)}
+            className={cn(
+              "fixed right-0 z-30 inline-flex min-h-24 items-center gap-2 rounded-l-xl border border-r-0 border-border bg-background/92 px-2 py-3 text-xs font-medium text-foreground shadow-[0_16px_40px_rgba(0,0,0,0.18)] backdrop-blur-md transition-transform hover:-translate-x-0.5 active:translate-x-0",
+              desktopPanelPosition ? "" : "top-28",
+            )}
+            style={desktopDockStyle}
+          >
+            <PanelRightOpen className="size-4 shrink-0" />
+            <span className="[writing-mode:vertical-rl]">功能区</span>
+            {configuredCount > 0 ? (
+              <span className="absolute -left-2 -top-2 inline-flex min-h-5 min-w-5 items-center justify-center rounded-full bg-foreground px-1 text-[10px] font-semibold leading-none text-background">
+                {configuredCount > 9 ? "9+" : configuredCount}
+              </span>
+            ) : null}
+          </button>
+        ) : (
+          <div
+            ref={desktopPanelRef}
+            className={cn(
+              "fixed z-30 w-[202px]",
+              desktopPanelPosition ? "" : "left-[calc(50%+444px)] top-28",
+            )}
+            style={desktopPanelStyle}
+          >
+            <div className="space-y-2 rounded-xl border border-border bg-background/88 p-2.5 shadow-[0_20px_48px_rgba(0,0,0,0.18)] backdrop-blur-md">
+              <div className="flex items-center justify-between gap-2 px-0.5">
+                <button
+                  type="button"
+                  aria-label="拖动功能区"
+                  title="拖动功能区"
+                  onPointerDown={handleDesktopPanelPointerDown}
+                  onPointerMove={handleDesktopPanelPointerMove}
+                  onPointerUp={handleDesktopPanelPointerEnd}
+                  onPointerCancel={handleDesktopPanelPointerEnd}
+                  className="flex min-w-0 flex-1 cursor-grab touch-none select-none items-center gap-1.5 rounded-lg px-1.5 py-1 text-muted-foreground transition-colors hover:bg-muted active:cursor-grabbing"
+                >
+                  <GripVertical className="size-3.5 shrink-0" />
+                  <p className="truncate text-[10px] font-medium tracking-[0.12em]">
+                    功能区
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  aria-label="收起功能区"
+                  title="收起功能区"
+                  onClick={collapseDesktopPanel}
+                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <PanelRightClose className="size-3" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="重置功能区位置"
+                  title="重置功能区位置"
+                  onClick={resetDesktopPanelPosition}
+                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                >
+                  <RotateCcw className="size-3" />
+                </button>
+              </div>
+
+              <div className="flex max-h-[calc(100vh-10rem)] flex-col gap-2 overflow-y-auto pr-0.5">
+                <DesktopActionCard
+                  icon={<Sparkles className="h-4 w-4" />}
+                  title="标签提取"
+                  summary={
+                    finalTags.length > 0
+                      ? `已选 ${finalTags.length} 个`
+                      : autoExtractedTags.length > 0
+                        ? `候选 ${autoExtractedTags.length} 个`
+                        : "提取候选标签"
+                  }
+                  active={finalTags.length > 0}
+                  onClick={actions.onOpenTagModal}
+                />
+
+              {rewardPoolEnabled ? (
+                <DesktopActionCard
+                  icon={<Sparkles className="h-4 w-4" />}
+                  title="帖子激励池"
+                  summary={rewardPoolDesktopSummary}
+                  active={redPacketEnabled}
+                  onClick={actions.onOpenRewardPoolModal}
+                  onClear={actions.onClearRewardPool}
+                  disabled={!rewardPoolEditable}
+                />
+              ) : null}
+
+              {showAttachmentEntry ? (
+                <DesktopActionCard
+                  icon={<Paperclip className="h-4 w-4" />}
+                  title="帖子附件"
+                  summary={attachmentCount > 0 ? `已添加 ${attachmentCount} 项` : "未配置附件"}
+                  active={attachmentCount > 0}
+                  onClick={actions.onOpenAttachmentModal}
+                />
+              ) : null}
+
+              <DesktopActionCard
+                icon={
+                  coverUploading ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ImageIcon className="h-4 w-4" />
+                  )
+                }
+                title="封面图"
+                summary={coverUploading ? "上传中..." : coverPath.trim() ? "已设置" : "自动提取"}
+                active={Boolean(coverPath.trim())}
+                onClick={actions.onOpenCoverModal}
+                onClear={actions.onCoverClear}
+              />
+
+              <DesktopToggleCard
+                checked={commentsVisibleToAuthorOnly}
+                onChange={actions.onCommentsVisibleToAuthorOnlyChange}
+              />
+
+              <DesktopActionCard
+                icon={<MessageSquareLock className="h-4 w-4" />}
+                title="登录后可看"
+                summary={loginUnlockContent.trim() ? "已配置" : "未配置"}
+                active={Boolean(loginUnlockContent.trim())}
+                onClick={actions.onOpenLoginModal}
+                onClear={actions.onClearLoginUnlock}
+              />
+
+              <DesktopActionCard
+                icon={<MessageSquareLock className="h-4 w-4" />}
+                title="回复后可看"
+                summary={replyUnlockContent.trim() ? "已配置" : "未配置"}
+                active={Boolean(replyUnlockContent.trim())}
+                onClick={actions.onOpenReplyModal}
+                onClear={actions.onClearReplyUnlock}
+              />
+
+              <DesktopActionCard
+                icon={<Info className="h-4 w-4" />}
+                title="购买后可看"
+                summary={
+                  purchaseUnlockContent.trim() ? `${formatCompactPointValue(Number(purchasePrice) || 0)} / ${pointName}` : "未配置"
+                }
+                active={Boolean(purchaseUnlockContent.trim())}
+                onClick={actions.onOpenPurchaseModal}
+                onClear={actions.onClearPurchaseUnlock}
+              />
+
+              <DesktopActionCard
+                icon={<Info className="h-4 w-4" />}
+                title="整帖门槛"
+                summary={
+                  Number(minViewVipLevel) > 0
+                    ? `VIP${Number(minViewVipLevel)}${
+                        Number(minViewLevel) > 0 ? ` / Lv.${Number(minViewLevel)}` : ""
+                      }`
+                    : Number(minViewLevel) > 0
+                      ? `Lv.${Number(minViewLevel)}`
+                      : "公开可见"
+                }
+                active={Number(minViewLevel) > 0 || Number(minViewVipLevel) > 0}
+                onClick={actions.onOpenViewLevelModal}
+                onClear={actions.onClearViewLevel}
+              />
+              </div>
             </div>
-
-            <DesktopActionCard
-              icon={<Sparkles className="h-4 w-4" />}
-              title="标签提取"
-              summary={
-                finalTags.length > 0
-                  ? `已选 ${finalTags.length} 个`
-                  : autoExtractedTags.length > 0
-                    ? `候选 ${autoExtractedTags.length} 个`
-                    : "提取候选标签"
-              }
-              active={finalTags.length > 0}
-              onClick={actions.onOpenTagModal}
-            />
-
-            {rewardPoolEnabled ? (
-              <DesktopActionCard
-                icon={<Sparkles className="h-4 w-4" />}
-                title="帖子激励池"
-                summary={rewardPoolDesktopSummary}
-                active={redPacketEnabled}
-                onClick={actions.onOpenRewardPoolModal}
-                onClear={actions.onClearRewardPool}
-                disabled={!rewardPoolEditable}
-              />
-            ) : null}
-
-            {showAttachmentEntry ? (
-              <DesktopActionCard
-                icon={<Paperclip className="h-4 w-4" />}
-                title="帖子附件"
-                summary={attachmentCount > 0 ? `已添加 ${attachmentCount} 项` : "未配置附件"}
-                active={attachmentCount > 0}
-                onClick={actions.onOpenAttachmentModal}
-              />
-            ) : null}
-
-            <DesktopActionCard
-              icon={
-                coverUploading ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <ImageIcon className="h-4 w-4" />
-                )
-              }
-              title="封面图"
-              summary={coverUploading ? "上传中..." : coverPath.trim() ? "已设置" : "自动提取"}
-              active={Boolean(coverPath.trim())}
-              onClick={actions.onOpenCoverModal}
-              onClear={actions.onCoverClear}
-            />
-
-            <DesktopToggleCard
-              checked={commentsVisibleToAuthorOnly}
-              onChange={actions.onCommentsVisibleToAuthorOnlyChange}
-            />
-
-            <DesktopActionCard
-              icon={<MessageSquareLock className="h-4 w-4" />}
-              title="登录后可看"
-              summary={loginUnlockContent.trim() ? "已配置" : "未配置"}
-              active={Boolean(loginUnlockContent.trim())}
-              onClick={actions.onOpenLoginModal}
-              onClear={actions.onClearLoginUnlock}
-            />
-
-            <DesktopActionCard
-              icon={<MessageSquareLock className="h-4 w-4" />}
-              title="回复后可看"
-              summary={replyUnlockContent.trim() ? "已配置" : "未配置"}
-              active={Boolean(replyUnlockContent.trim())}
-              onClick={actions.onOpenReplyModal}
-              onClear={actions.onClearReplyUnlock}
-            />
-
-            <DesktopActionCard
-              icon={<Info className="h-4 w-4" />}
-              title="购买后可看"
-              summary={
-                purchaseUnlockContent.trim() ? `￥${purchasePrice || 0} / ${pointName}` : "未配置"
-              }
-              active={Boolean(purchaseUnlockContent.trim())}
-              onClick={actions.onOpenPurchaseModal}
-              onClear={actions.onClearPurchaseUnlock}
-            />
-
-            <DesktopActionCard
-              icon={<Info className="h-4 w-4" />}
-              title="整帖门槛"
-              summary={
-                Number(minViewVipLevel) > 0
-                  ? `VIP${Number(minViewVipLevel)}${
-                      Number(minViewLevel) > 0 ? ` / Lv.${Number(minViewLevel)}` : ""
-                    }`
-                  : Number(minViewLevel) > 0
-                    ? `Lv.${Number(minViewLevel)}`
-                    : "公开可见"
-              }
-              active={Number(minViewLevel) > 0 || Number(minViewVipLevel) > 0}
-              onClick={actions.onOpenViewLevelModal}
-              onClear={actions.onClearViewLevel}
-            />
           </div>
-        </div>
+        )}
       </div>
 
     </div>

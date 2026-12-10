@@ -16,7 +16,7 @@ import {
 import { Button } from "@/components/ui/rbutton"
 import { Tooltip } from "@/components/ui/tooltip"
 import { UserAvatar } from "@/components/user/user-avatar"
-import { formatNumber } from "@/lib/formatters"
+import { formatCompactNumber, formatCompactPointValue } from "@/lib/formatters"
 import { getPostRedPacketGrantModeLabel } from "@/lib/post-reward-pool-labels"
 import type { PostRedPacketSummary } from "@/lib/post-red-packets"
 
@@ -29,8 +29,8 @@ interface PostRedPacketPanelProps {
 export function PostRedPacketPanel({ postId, pointName, summary }: PostRedPacketPanelProps) {
   const [open, setOpen] = useState(false)
   const hoverSummary = summary.rewardMode === "JACKPOT"
-    ? `余 ${formatNumber(summary.remainingPoints)} ${pointName}`
-    : `余 ${summary.remainingCount} 个`
+    ? `余 ${formatCompactPointValue(summary.remainingPoints)} ${pointName}`
+    : `余 ${formatCompactNumber(summary.remainingCount)} 个`
   const latestRecords = useMemo(() => summary.records.slice(-10).reverse(), [summary.records])
 
   return (
@@ -48,7 +48,7 @@ export function PostRedPacketPanel({ postId, pointName, summary }: PostRedPacket
         </span>
         <span className="inline-flex items-center overflow-hidden">
           <span className="shrink-0 transition-all duration-200 group-hover:translate-x-[-2px] group-hover:opacity-70">
-            {summary.claimedCount > 0 ? summary.claimedCount : ""}
+            {summary.claimedCount > 0 ? formatCompactNumber(summary.claimedCount) : ""}
           </span>
           <span className="max-w-0 shrink-0 whitespace-nowrap pl-0 text-[11px] text-muted-foreground opacity-0 transition-all duration-300 group-hover:max-w-[120px] group-hover:pl-1.5 group-hover:opacity-100">
             {hoverSummary}
@@ -69,23 +69,29 @@ export function PostRedPacketPanel({ postId, pointName, summary }: PostRedPacket
             <p className="text-sm text-muted-foreground">条件：{summary.triggerLabel ?? "互动后领取"}</p>
           </PopoverHeader>
           <div className="rounded-full bg-rose-50 px-3 py-1 text-xs text-rose-600 dark:bg-rose-500/10 dark:text-rose-300">
-            {summary.rewardMode === "JACKPOT" ? `已中 ${summary.claimedCount} 次` : `已领 ${summary.claimedCount}/${summary.packetCount}`}
+            {summary.rewardMode === "JACKPOT"
+              ? `已中 ${formatCompactNumber(summary.claimedCount)} 次`
+              : `已领 ${formatCompactNumber(summary.claimedCount)}/${formatCompactNumber(summary.packetCount)}`}
           </div>
         </div>
 
         <div className="mt-4 grid grid-cols-2 gap-3 text-sm">
           <div className="rounded-xl bg-secondary/40 px-4 py-3">
             <p className="text-xs text-muted-foreground">{summary.rewardMode === "JACKPOT" ? "初始积分" : "红包总额"}</p>
-            <p className="mt-1 font-semibold">{formatNumber(summary.totalPoints)} {pointName}</p>
+            <p className="mt-1 font-semibold">{formatCompactPointValue(summary.totalPoints)} {pointName}</p>
           </div>
           <div className="rounded-xl bg-secondary/40 px-4 py-3">
             <p className="text-xs text-muted-foreground">{summary.rewardMode === "JACKPOT" ? "当前积分池" : "剩余数量"}</p>
-            <p className="mt-1 font-semibold">{summary.rewardMode === "JACKPOT" ? `${formatNumber(summary.remainingPoints)} ${pointName}` : `${summary.remainingCount} / ${formatNumber(summary.remainingPoints)} ${pointName}`}</p>
+            <p className="mt-1 font-semibold">{summary.rewardMode === "JACKPOT" ? `${formatCompactPointValue(summary.remainingPoints)} ${pointName}` : `${formatCompactNumber(summary.remainingCount)} / ${formatCompactPointValue(summary.remainingPoints)} ${pointName}`}</p>
           </div>
           {summary.rewardMode === "JACKPOT" ? (
             <div className="col-span-2 rounded-xl bg-secondary/40 px-4 py-3">
               <p className="text-xs text-muted-foreground">递增规则</p>
-              <p className="mt-1 font-semibold">首回 +{formatNumber(summary.jackpotReplyIncrementPoints ?? 0)}，复回随机小额追加</p>
+              <p className="mt-1 font-semibold">
+                {summary.jackpotHitProbability && summary.jackpotHitProbability >= 100
+                  ? `有效回复必中，首回 +${formatCompactPointValue(summary.jackpotReplyIncrementPoints ?? 0)}`
+                  : `首回 +${formatCompactPointValue(summary.jackpotReplyIncrementPoints ?? 0)}，复回随机小额追加`}
+              </p>
             </div>
           ) : (
             <div className="col-span-2 rounded-xl bg-secondary/40 px-4 py-3">
@@ -107,7 +113,7 @@ export function PostRedPacketPanel({ postId, pointName, summary }: PostRedPacket
                   <div className="relative">
                     <UserAvatar name={record.nickname ?? record.username} avatarPath={record.avatarPath} size="sm" />
                     <span className="absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-semibold leading-4 text-white shadow-xs">
-                      +{formatNumber(record.amount)}
+                      +{formatCompactPointValue(record.amount)}
                     </span>
                   </div>
                 </Tooltip>
@@ -127,7 +133,7 @@ export function PostRedPacketPanel({ postId, pointName, summary }: PostRedPacket
           <div className="flex min-w-0 items-center gap-3">
             {summary.currentUserPoints <= 0 ? (
               <Link href="/topup" className="text-sm text-primary hover:opacity-80">去充值 / 兑换</Link>
-            ) : <span className="text-xs text-muted-foreground">{summary.rewardMode === "JACKPOT" ? `${pointName}会随着回复数量动态增加，首次回复有概率获得${pointName}池中的部分${pointName}奖励。` : "系统会在互动成功后自动判断并发放红包。"}</span>}
+            ) : <span className="text-xs text-muted-foreground">{summary.rewardMode === "JACKPOT" ? (summary.jackpotHitProbability && summary.jackpotHitProbability >= 100 ? `有效回复会获得${pointName}池中的部分${pointName}奖励。` : `${pointName}会随着回复数量动态增加，首次回复有概率获得${pointName}池中的部分${pointName}奖励。`) : "系统会在互动成功后自动判断并发放红包。"}</span>}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <Link

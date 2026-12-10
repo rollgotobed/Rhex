@@ -1,8 +1,12 @@
 import { apiSuccess, createRouteHandler } from "@/lib/api-route"
 import { buildHookedFeedDisplayItems } from "@/lib/addon-feed-posts"
-import { getCurrentUser } from "@/lib/auth"
+import { getSessionActorFromRequest } from "@/lib/auth"
 import { getLatestFeed, type FeedSort } from "@/lib/forum-feed"
-import { attachPostListTipSummaries } from "@/lib/post-list-tipping"
+import { resolveContentVisibleAdminActor } from "@/lib/admin-scope-permissions"
+import {
+  attachPostListTipSummaries,
+  shouldAttachPostListTipSummaries,
+} from "@/lib/post-list-tipping"
 import { getSiteSettings } from "@/lib/site-settings"
 
 function parsePage(request: Request) {
@@ -12,21 +16,26 @@ function parsePage(request: Request) {
 
 function parseSort(request: Request): Exclude<FeedSort, "weekly"> {
   const value = new URL(request.url).searchParams.get("sort")
-  return value === "new" || value === "hot" || value === "following" ? value : "latest"
+  return value === "new" || value === "hot" || value === "featured" || value === "following" ? value : "latest"
 }
 
 export const GET = createRouteHandler(async ({ request }) => {
   const page = parsePage(request)
   const sort = parseSort(request)
-  const [currentUser, settings] = await Promise.all([getCurrentUser(), getSiteSettings()])
-  const result = await getLatestFeed(page, settings.homeFeedPostPageSize, sort, currentUser?.id, settings.homeHotRecentWindowHours)
+  const [currentUser, settings] = await Promise.all([getSessionActorFromRequest(request), getSiteSettings()])
+  const result = await getLatestFeed(page, settings.homeFeedPostPageSize, sort, currentUser?.id, settings.homeHotRecentWindowHours, {
+    userId: currentUser?.id ?? null,
+    adminActor: await resolveContentVisibleAdminActor(currentUser),
+  })
   const pathname = sort === "new"
     ? "/new"
     : sort === "hot"
       ? "/hot"
-      : sort === "following"
-        ? "/following"
-        : "/"
+      : sort === "featured"
+        ? "/featured"
+        : sort === "following"
+          ? "/following"
+          : "/"
 
   const items = await buildHookedFeedDisplayItems({
     items: result.items,
@@ -40,7 +49,9 @@ export const GET = createRouteHandler(async ({ request }) => {
 
   return apiSuccess({
     ...result,
-    items: await attachPostListTipSummaries(items, currentUser?.id),
+    items: shouldAttachPostListTipSummaries(settings.homeFeedPostListDisplayMode)
+      ? await attachPostListTipSummaries(items, currentUser?.id)
+      : items,
   })
 }, {
   errorMessage: "获取首页帖子失败",

@@ -5,6 +5,7 @@ import { UserRole } from "@/db/types"
 import { ContentSafetyError } from "@/lib/content-safety"
 import type { SessionActor } from "@/db/session-actor-queries"
 import { PublicRouteError, isPublicRouteError } from "@/lib/public-route-error"
+import type { AdminPermissionKey } from "@/lib/admin-permission-policy"
 
 type AdminRouteActor = {
   id: number
@@ -117,10 +118,28 @@ export function readOptionalStringField(body: JsonObject, field: string) {
   return typeof value === "string" ? value.trim() : ""
 }
 
-export function requireNumberField(body: JsonObject, field: string, message: string) {
-  const value = typeof body[field] === "number" ? body[field] : Number(body[field])
+function parseFiniteNumberField(value: unknown) {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : undefined
+  }
 
-  if (!Number.isFinite(value)) {
+  if (typeof value !== "string") {
+    return undefined
+  }
+
+  const normalized = value.trim()
+  if (!normalized) {
+    return undefined
+  }
+
+  const parsed = Number(normalized)
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+export function requireNumberField(body: JsonObject, field: string, message: string) {
+  const value = parseFiniteNumberField(body[field])
+
+  if (value === undefined) {
     apiError(400, message)
   }
 
@@ -130,12 +149,11 @@ export function requireNumberField(body: JsonObject, field: string, message: str
 export function readOptionalNumberField(body: JsonObject, field: string) {
   const rawValue = body[field]
 
-  if (rawValue === undefined || rawValue === null || rawValue === "") {
+  if (rawValue === undefined || rawValue === null) {
     return undefined
   }
 
-  const value = typeof rawValue === "number" ? rawValue : Number(rawValue)
-  return Number.isFinite(value) ? value : undefined
+  return parseFiniteNumberField(rawValue)
 }
 
 export function requirePositiveIntegerField(body: JsonObject, field: string, message: string) {
@@ -261,19 +279,38 @@ export function createUserRouteHandler<T = unknown>(
 
 export function createAdminRouteHandler<T = unknown>(
   handler: ApiRouteHandler<T, AdminApiRouteContext>,
-  options?: { errorMessage?: string; logPrefix?: string; unauthorizedMessage?: string; allowModerator?: boolean },
+  options?: {
+    errorMessage?: string
+    logPrefix?: string
+    unauthorizedMessage?: string
+    allowModerator?: boolean
+    permission?: AdminPermissionKey
+  },
 ) {
   return createRouteHandler(handler, {
     errorMessage: options?.errorMessage,
     logPrefix: options?.logPrefix,
     buildContext: async (request, routeContext) => {
-      const { requireAdminActor, requireSiteAdminActor } = await import("@/lib/moderator-permissions")
-      const adminUser = options?.allowModerator
-        ? await requireAdminActor()
-        : await requireSiteAdminActor()
+      const { getCurrentSessionActor } = await import("@/lib/auth")
+      const { isSiteAdmin, resolveAdminActorFromSessionUser } = await import("@/lib/moderator-permissions")
+      const { isFounderAdmin } = await import("@/lib/admin-founder")
+      const { canAdminWithPermissionOverrides } = await import("@/lib/admin-permission-overrides")
+      const currentUser = await getCurrentSessionActor()
 
-      if (!adminUser || (adminUser.role !== UserRole.ADMIN && (!options?.allowModerator || adminUser.role !== UserRole.MODERATOR))) {
+      if (!currentUser) {
+        apiError(401, "请先登录")
+      }
+
+      const adminUser = await resolveAdminActorFromSessionUser(currentUser)
+      if (!adminUser || (!options?.allowModerator && !isSiteAdmin(adminUser))) {
         apiError(403, options?.unauthorizedMessage ?? "无权操作")
+      }
+
+      if (options?.permission) {
+        const actorIsFounder = adminUser.role === UserRole.ADMIN ? await isFounderAdmin(adminUser.id) : false
+        if (!await canAdminWithPermissionOverrides(adminUser, options.permission, { isFounder: actorIsFounder })) {
+          apiError(403, options.unauthorizedMessage ?? "无权操作")
+        }
       }
 
       return { request, adminUser, routeContext }

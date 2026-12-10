@@ -1,12 +1,13 @@
 import "server-only"
 
 import { findPostCardEmbedSourceByRouteSegment } from "@/db/post-card-embed-queries"
-import { buildInlinePostCardEmbedToken, buildPostCardEmbedToken, extractInternalPostUrlsFromLine, type EmbeddedPostCardSnapshot, type InternalPostUrlInlineMatch } from "@/lib/post-card-embed"
+import { applyPostCardEmbedTokensToContent, buildInlinePostCardEmbedToken, buildPostCardEmbedToken, extractInternalPostUrlsFromLine, type EmbeddedPostCardSnapshot, type PostCardEmbedTokenEntry } from "@/lib/post-card-embed"
 import { extractSummaryFromContent } from "@/lib/content"
 import { getAllPostContentText } from "@/lib/post-content"
 import { getUserAvatarPath, getUserDisplayName } from "@/lib/user-display"
 import { resolvePostCoverImage } from "@/lib/post-cover"
 import { getPostPath } from "@/lib/post-links"
+import type { PostLinkDisplayMode } from "@/lib/site-settings"
 import { getConfiguredSiteOrigin, normalizeSiteOrigin } from "@/lib/site-origin-config"
 
 const MAX_POST_CARD_EMBEDS_PER_CONTENT = 20
@@ -16,6 +17,7 @@ interface ProcessInternalPostCardEmbedsOptions {
   requestHeaders?: Headers
   currentPostId?: string
   allowedOrigins?: readonly string[]
+  postLinkDisplayMode?: PostLinkDisplayMode
 }
 
 function buildPostCardSummary(post: { summary?: string | null; content: string }) {
@@ -23,7 +25,10 @@ function buildPostCardSummary(post: { summary?: string | null; content: string }
   return summary ? summary.slice(0, 160) : null
 }
 
-function buildPostCardSnapshot(post: Awaited<ReturnType<typeof findPostCardEmbedSourceByRouteSegment>>): EmbeddedPostCardSnapshot | null {
+function buildPostCardSnapshot(
+  post: Awaited<ReturnType<typeof findPostCardEmbedSourceByRouteSegment>>,
+  postLinkDisplayMode: PostLinkDisplayMode = "ID",
+): EmbeddedPostCardSnapshot | null {
   if (!post) {
     return null
   }
@@ -34,7 +39,7 @@ function buildPostCardSnapshot(post: Awaited<ReturnType<typeof findPostCardEmbed
     version: 1,
     postId: post.id,
     slug: post.slug,
-    url: getPostPath({ id: post.id, slug: post.slug }, "ID"),
+    url: getPostPath({ id: post.id, slug: post.slug }, { mode: postLinkDisplayMode }),
     title: post.title,
     authorName: getUserDisplayName(post.author, "用户"),
     authorAvatarPath: getUserAvatarPath(post.author),
@@ -161,14 +166,14 @@ export async function processInternalPostCardEmbeds(content: string, options: Pr
     return content
   }
 
-  const tokenByRouteSegment = new Map<string, { normal: string; inline: string }>()
+  const tokenByRouteSegment = new Map<string, PostCardEmbedTokenEntry>()
   await Promise.all(Array.from(routeSegments).map(async (routeSegment) => {
     const post = await findPostCardEmbedSourceByRouteSegment(routeSegment)
     if (!post || post.id === options.currentPostId) {
       return
     }
 
-    const snapshot = buildPostCardSnapshot(post)
+    const snapshot = buildPostCardSnapshot(post, options.postLinkDisplayMode)
     if (!snapshot) {
       return
     }
@@ -176,6 +181,7 @@ export async function processInternalPostCardEmbeds(content: string, options: Pr
     tokenByRouteSegment.set(routeSegment, {
       normal: buildPostCardEmbedToken(snapshot),
       inline: buildInlinePostCardEmbedToken(snapshot),
+      snapshot,
     })
   }))
 
@@ -183,41 +189,5 @@ export async function processInternalPostCardEmbeds(content: string, options: Pr
     return content
   }
 
-  inFence = false
-  function appendLinePostCards(line: string, matches: InternalPostUrlInlineMatch[]) {
-    const inlineTokenSet = new Set<string>()
-    for (const matched of matches) {
-      const tokens = tokenByRouteSegment.get(matched.routeSegment)
-      if (tokens) {
-        inlineTokenSet.add(tokens.inline)
-      }
-    }
-
-    const inlineTokens = Array.from(inlineTokenSet)
-    if (inlineTokens.length === 0) {
-      return line
-    }
-
-    if (matches.length === 1 && line.trim() === matches[0]?.url) {
-      return tokenByRouteSegment.get(matches[0].routeSegment)?.normal ?? line
-    }
-
-    return [line, ...inlineTokens].join("\n")
-  }
-
-  return lines
-    .map((line) => {
-      const trimmed = line.trim()
-      if (/^```/.test(trimmed)) {
-        inFence = !inFence
-        return line
-      }
-
-      if (inFence) {
-        return line
-      }
-
-      return appendLinePostCards(line, extractInternalPostUrlsFromLine(line, extractionOptions))
-    })
-    .join("\n")
+  return applyPostCardEmbedTokensToContent(content, tokenByRouteSegment, extractionOptions)
 }

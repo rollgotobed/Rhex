@@ -1,26 +1,58 @@
 import { UserRole, UserStatus } from "@/db/types"
 import {
   deleteModeratorTargetScope,
+  findModeratorScopeSetup,
   findModeratorTargetContext,
   findModeratorUserByUsername,
   upsertModeratorTargetScope,
 } from "@/db/admin-moderator-scope-queries"
+import { invalidateUserSessions } from "@/db/admin-user-action-queries"
 import { apiError, readOptionalStringField, type JsonObject } from "@/lib/api-route"
+import { canAdminWithPermissionOverrides } from "@/lib/admin-permission-overrides"
 import type { AdminActor } from "@/lib/moderator-permissions"
-import { isSiteAdmin } from "@/lib/moderator-permissions"
+import { canManageBoard, canManageZone, isSiteAdmin } from "@/lib/moderator-permissions"
 import { getUserDisplayName } from "@/lib/user-display"
 
 function readTargetType(value: unknown) {
   return value === "zone" || value === "board" ? value : null
 }
 
-function readBoolean(value: unknown) {
-  return value === true || value === "true"
+function readOptionalBoolean(value: unknown, field: string, defaultValue: boolean) {
+  if (value === undefined) {
+    return defaultValue
+  }
+
+  if (typeof value !== "boolean") {
+    apiError(400, `${field} \u683c\u5f0f\u4e0d\u6b63\u786e`)
+  }
+
+  return value
 }
 
-function requireStructureModeratorAdmin(actor: AdminActor) {
-  if (!isSiteAdmin(actor)) {
-    apiError(403, "仅管理员可配置版主")
+function ensureCanManageModeratorTarget(actor: AdminActor, target: {
+  targetType: "zone" | "board"
+  targetId: string
+  zoneId?: string | null
+}) {
+  if (isSiteAdmin(actor)) {
+    return
+  }
+
+  if (target.targetType === "zone") {
+    if (!canManageZone(actor, target.targetId)) {
+      apiError(403, "无权配置该分区版主")
+    }
+    return
+  }
+
+  if (!canManageBoard(actor, target.targetId, target.zoneId)) {
+    apiError(403, "无权配置该节点版主")
+  }
+}
+
+async function ensureCanAssignModerators(actor: AdminActor) {
+  if (!await canAdminWithPermissionOverrides(actor, "admin.structure.assignModerators")) {
+    apiError(403, "无权配置版主")
   }
 }
 
@@ -28,7 +60,7 @@ export async function upsertStructureModerator(params: {
   actor: AdminActor
   body: JsonObject
 }) {
-  requireStructureModeratorAdmin(params.actor)
+  await ensureCanAssignModerators(params.actor)
 
   const rawBody = params.body as Record<string, unknown>
   const targetType = readTargetType(rawBody.targetType)
@@ -48,8 +80,22 @@ export async function upsertStructureModerator(params: {
     apiError(404, targetType === "zone" ? "分区不存在" : "节点不存在")
   }
 
+  ensureCanManageModeratorTarget(params.actor, {
+    targetType,
+    targetId,
+    zoneId: target.zoneId,
+  })
+
   if (!moderator) {
     apiError(404, "版主用户不存在")
+  }
+
+  if (moderator.id === params.actor.id) {
+    apiError(403, "\u4e0d\u80fd\u901a\u8fc7\u540e\u53f0\u63a7\u5236\u9762\u4fee\u6539\u5f53\u524d\u767b\u5f55\u7ba1\u7406\u5458\u7684\u7248\u4e3b\u6743\u9650")
+  }
+
+  if (moderator.role === UserRole.ADMIN) {
+    apiError(400, "\u7ba1\u7406\u5458\u8d26\u53f7\u65e0\u9700\u914d\u7f6e\u7248\u4e3b\u7ba1\u8f96\u8303\u56f4")
   }
 
   if (moderator.status !== UserStatus.ACTIVE) {
@@ -59,14 +105,19 @@ export async function upsertStructureModerator(params: {
   const promoteToModerator = moderator.role === UserRole.USER
   const effectiveRole = promoteToModerator ? UserRole.MODERATOR : moderator.role
 
+  const canEditSettings = readOptionalBoolean(rawBody.canEditSettings, "canEditSettings", false)
+  const canWithdrawTreasury = readOptionalBoolean(rawBody.canWithdrawTreasury, "canWithdrawTreasury", true)
+
   await upsertModeratorTargetScope({
     moderatorId: moderator.id,
     targetType,
     targetId,
-    canEditSettings: readBoolean(rawBody.canEditSettings),
-    canWithdrawTreasury: rawBody.canWithdrawTreasury !== false && rawBody.canWithdrawTreasury !== "false",
+    canEditSettings,
+    canWithdrawTreasury,
     promoteToModerator,
   })
+
+  await invalidateUserSessions(moderator.id)
 
   return {
     message: promoteToModerator
@@ -79,8 +130,8 @@ export async function upsertStructureModerator(params: {
         displayName: getUserDisplayName(moderator),
         role: effectiveRole,
         status: moderator.status,
-        canEditSettings: readBoolean(rawBody.canEditSettings),
-        canWithdrawTreasury: rawBody.canWithdrawTreasury !== false && rawBody.canWithdrawTreasury !== "false",
+        canEditSettings,
+        canWithdrawTreasury,
         source: targetType,
       },
     },
@@ -97,27 +148,59 @@ export async function removeStructureModerator(params: {
   actor: AdminActor
   body: JsonObject
 }) {
-  requireStructureModeratorAdmin(params.actor)
+  await ensureCanAssignModerators(params.actor)
 
   const rawBody = params.body as Record<string, unknown>
   const targetType = readTargetType(rawBody.targetType)
   const targetId = readOptionalStringField(rawBody, "targetId")
-  const moderatorId = Number(rawBody.moderatorId)
+  const moderatorId = typeof rawBody.moderatorId === "number"
+    ? rawBody.moderatorId
+    : typeof rawBody.moderatorId === "string" && /^\d+$/.test(rawBody.moderatorId.trim())
+      ? Number(rawBody.moderatorId.trim())
+      : NaN
 
-  if (!targetType || !targetId || !Number.isInteger(moderatorId) || moderatorId <= 0) {
+  if (!targetType || !targetId || !Number.isSafeInteger(moderatorId) || moderatorId <= 0) {
     apiError(400, "缺少版主、分区或节点参数")
   }
 
-  const target = await findModeratorTargetContext({ targetType, targetId })
-  if (!target) {
-    apiError(404, targetType === "zone" ? "分区不存在" : "节点不存在")
+  if (moderatorId === params.actor.id) {
+    apiError(403, "\u4e0d\u80fd\u901a\u8fc7\u540e\u53f0\u63a7\u5236\u9762\u4fee\u6539\u5f53\u524d\u767b\u5f55\u7ba1\u7406\u5458\u7684\u7248\u4e3b\u6743\u9650")
   }
+
+  const [target, moderatorResult] = await Promise.all([
+    findModeratorTargetContext({ targetType, targetId }),
+    findModeratorScopeSetup(moderatorId, [], []),
+  ])
+  if (!target) {
+    apiError(404, targetType === "zone" ? "\u5206\u533a\u4e0d\u5b58\u5728" : "\u8282\u70b9\u4e0d\u5b58\u5728")
+  }
+
+  const moderator = moderatorResult.user
+  if (!moderator) {
+    apiError(404, "\u7248\u4e3b\u7528\u6237\u4e0d\u5b58\u5728")
+  }
+
+  if (moderator.role === UserRole.ADMIN) {
+    apiError(400, "\u7ba1\u7406\u5458\u8d26\u53f7\u65e0\u9700\u914d\u7f6e\u7248\u4e3b\u7ba1\u8f96\u8303\u56f4")
+  }
+
+  if (moderator.role !== UserRole.MODERATOR) {
+    apiError(400, "\u53ea\u6709\u7248\u4e3b\u89d2\u8272\u624d\u80fd\u914d\u7f6e\u7ba1\u8f96\u8303\u56f4")
+  }
+
+  ensureCanManageModeratorTarget(params.actor, {
+    targetType,
+    targetId,
+    zoneId: target.zoneId,
+  })
 
   await deleteModeratorTargetScope({
     moderatorId,
     targetType,
     targetId,
   })
+
+  await invalidateUserSessions(moderatorId)
 
   return {
     message: "版主已移除",

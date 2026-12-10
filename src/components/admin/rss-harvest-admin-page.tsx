@@ -1,9 +1,10 @@
 "use client"
 
 import Link from "next/link"
-import { useEffect, useMemo, useState, useTransition } from "react"
+import { useMemo, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
 
+import { AdminClientPaginationBar } from "@/components/admin/admin-pagination-bar"
 import { FormModal, Modal } from "@/components/ui/modal"
 import { Button } from "@/components/ui/rbutton"
 import { showConfirm } from "@/components/ui/alert-dialog"
@@ -150,15 +151,38 @@ function buildPageTokens(page: number, totalPages: number) {
 
 export function RssHarvestAdminPage({ initialData }: RssHarvestAdminPageProps) {
   const router = useRouter()
-  const [data, setData] = useState(initialData)
-  const [sourcePage, setSourcePage] = useState(initialData.sourcePagination.page)
+  const [dataState, setDataState] = useState(() => ({
+    source: initialData,
+    value: initialData,
+  }))
+  const data = dataState.source === initialData ? dataState.value : initialData
+  const setData = (value: RssAdminData) => {
+    setDataState({ source: initialData, value })
+  }
+  const sourcePage = data.sourcePagination.page
   const [loadingData, setLoadingData] = useState(false)
   const [sourceModalOpen, setSourceModalOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState<SourceDraft>(createEmptySourceDraft)
   const [settingsFeedback, setSettingsFeedback] = useState("")
   const [sourceFeedback, setSourceFeedback] = useState("")
-  const [queueSettings, setQueueSettings] = useState<QueueSettingsDraft>(() => createQueueSettingsDraft(initialData.settings))
+  const [queueSettingsState, setQueueSettingsState] = useState(() => ({
+    source: initialData,
+    value: createQueueSettingsDraft(initialData.settings),
+  }))
+  const queueSettings = queueSettingsState.source === initialData
+    ? queueSettingsState.value
+    : createQueueSettingsDraft(initialData.settings)
+  const setQueueSettings = (update: (current: QueueSettingsDraft) => QueueSettingsDraft) => {
+    setQueueSettingsState((current) => ({
+      source: initialData,
+      value: update(
+        current.source === initialData
+          ? current.value
+          : createQueueSettingsDraft(initialData.settings),
+      ),
+    }))
+  }
   const [queueModalOpen, setQueueModalOpen] = useState(false)
   const [queueModalData, setQueueModalData] = useState<RssSourceQueuePageData | null>(null)
   const [queueModalLoading, setQueueModalLoading] = useState(false)
@@ -172,18 +196,6 @@ export function RssHarvestAdminPage({ initialData }: RssHarvestAdminPageProps) {
   const [globalLogsModalData, setGlobalLogsModalData] = useState<RssGlobalLogPageData>(() => createGlobalLogPageData(initialData))
   const [globalLogsModalLoading, setGlobalLogsModalLoading] = useState(false)
   const [isPending, startTransition] = useTransition()
-
-  useEffect(() => {
-    setData(initialData)
-    setSourcePage(initialData.sourcePagination.page)
-    setQueueSettings(createQueueSettingsDraft(initialData.settings))
-    if (!globalRunsModalOpen) {
-      setGlobalRunsModalData(createGlobalRunPageData(initialData))
-    }
-    if (!globalLogsModalOpen) {
-      setGlobalLogsModalData(createGlobalLogPageData(initialData))
-    }
-  }, [globalLogsModalOpen, globalRunsModalOpen, initialData])
 
   const enabledSourceCount = useMemo(() => data.sources.filter((item) => item.status === "ACTIVE").length, [data.sources])
   const sourceModalTitle = editingId ? "编辑 RSS 任务" : "新增 RSS 任务"
@@ -201,8 +213,10 @@ export function RssHarvestAdminPage({ initialData }: RssHarvestAdminPageProps) {
         cache: "no-store",
       })
       setData(nextData)
-      setSourcePage(nextData.sourcePagination.page)
-      setQueueSettings(createQueueSettingsDraft(nextData.settings))
+      setQueueSettingsState({
+        source: initialData,
+        value: createQueueSettingsDraft(nextData.settings),
+      })
       if (!globalRunsModalOpen) {
         setGlobalRunsModalData(createGlobalRunPageData(nextData))
       }
@@ -704,6 +718,16 @@ export function RssHarvestAdminPage({ initialData }: RssHarvestAdminPageProps) {
         </div>
 
         {data.sources.length === 0 ? <p className="text-sm text-muted-foreground">当前没有 RSS 任务，先在上方创建一个源。</p> : null}
+        {data.sourcePagination.totalPages > 1 ? (
+          <AdminClientPaginationBar
+            pagination={data.sourcePagination}
+            itemLabel="个源"
+            loading={loadingData}
+            onPageChange={(page) => {
+              void loadAdminData(page)
+            }}
+          />
+        ) : null}
 
         <div className="space-y-3">
           {data.sources.map((source) => (
@@ -750,14 +774,17 @@ export function RssHarvestAdminPage({ initialData }: RssHarvestAdminPageProps) {
           ))}
         </div>
 
-        <ClientPagination
-          pagination={data.sourcePagination}
-          loading={loadingData}
-          onChange={(page) => {
-            setSourcePage(page)
-            void loadAdminData(page)
-          }}
-        />
+        {data.sourcePagination.totalPages > 1 ? (
+          <AdminClientPaginationBar
+            pagination={data.sourcePagination}
+            itemLabel="个源"
+            loading={loadingData}
+            className="border-t border-border pt-4"
+            onPageChange={(page) => {
+              void loadAdminData(page)
+            }}
+          />
+        ) : null}
       </section>
 
       <section className="grid gap-6 xl:grid-cols-2">

@@ -6,9 +6,10 @@ import { revalidateSiteSettingsCache } from "@/lib/admin-site-settings-shared"
 export const dynamic = "force-dynamic"
 
 import { updateSelfServeAdsAppConfig } from "@/lib/app-config"
-import { getSelfServeAdsAdminData, reviewSelfServeAdOrder } from "@/lib/self-serve-ads"
+import { getSelfServeAdsAdminData, revalidateSelfServeAdsCache, reviewSelfServeAdOrder } from "@/lib/self-serve-ads"
 
 function revalidateSelfServeAdsDisplayPaths() {
+  revalidateSelfServeAdsCache()
   revalidatePath("/", "layout")
   revalidatePath("/posts/[slug]", "page")
   revalidatePath("/admin/apps/self-serve-ads")
@@ -21,6 +22,7 @@ export const GET = createAdminRouteHandler(async () => {
   errorMessage: "广告后台数据加载失败",
   logPrefix: "[api/admin/apps/self-serve-ads:GET] unexpected error",
   unauthorizedMessage: "无权访问",
+  permission: "admin.apps.manage",
 })
 
 export const POST = createAdminRouteHandler(async ({ request }) => {
@@ -56,4 +58,5 @@ export const POST = createAdminRouteHandler(async ({ request }) => {
   errorMessage: "广告订单更新失败",
   logPrefix: "[api/admin/apps/self-serve-ads:POST] unexpected error",
   unauthorizedMessage: "无权操作",
+  permission: "admin.apps.manage",
 })

@@ -12,6 +12,8 @@ import {
 } from "@/db/admin-structure-queries"
 
 import { apiError, readOptionalNumberField, readOptionalStringField, type JsonObject } from "@/lib/api-route"
+import { isFounderAdmin } from "@/lib/admin-founder"
+import { canAdminWithPermissionOverrides } from "@/lib/admin-permission-overrides"
 import { normalizeBoardSidebarLinks } from "@/lib/board-sidebar-config"
 import type { AdminActor } from "@/lib/moderator-permissions"
 import { ensureCanEditBoard, ensureCanEditZone, isSiteAdmin } from "@/lib/moderator-permissions"
@@ -19,6 +21,7 @@ import { ensureCanEditBoard, ensureCanEditZone, isSiteAdmin } from "@/lib/modera
 import { normalizeNullablePostListLoadMode } from "@/lib/post-list-load-mode"
 import { DEFAULT_ALLOWED_POST_TYPES_VALUE, serializePostTypes } from "@/lib/post-types"
 import { normalizeNullablePostListDisplayMode } from "@/lib/post-list-display"
+import { serializePostEditWindowRulesJson } from "@/lib/post-edit-window"
 
 
 function parseNullableNumber(value: unknown) {
@@ -52,6 +55,18 @@ function parseNullableBoolean(value: unknown): boolean | null | undefined {
   }
 
   return undefined
+}
+
+function parseStringList(value: unknown) {
+  if (!Array.isArray(value)) {
+    return undefined
+  }
+
+  return Array.from(new Set(
+    value
+      .map((item) => typeof item === "string" ? item.trim() : "")
+      .filter(Boolean),
+  ))
 }
 
 interface MutableRecord {
@@ -123,6 +138,25 @@ function buildBoardConfigJson(body: Record<string, unknown>, currentConfig?: unk
   return Object.keys(nextConfig).length > 0 ? nextConfig as Prisma.InputJsonValue : Prisma.DbNull
 }
 
+function buildPostEditRulesJson(
+  body: Record<string, unknown>,
+  options: { isBoard: boolean },
+): Prisma.InputJsonValue | Prisma.NullableJsonNullValueInput | undefined {
+  const hasInheritField = "postEditRulesInherit" in body
+  const hasRulesField = "postEditRules" in body
+
+  if (options.isBoard && hasInheritField && parseBoolean(body.postEditRulesInherit)) {
+    return Prisma.DbNull
+  }
+
+  if (!hasRulesField) {
+    return undefined
+  }
+
+  const serialized = serializePostEditWindowRulesJson(body.postEditRules)
+  return serialized ? serialized as unknown as Prisma.InputJsonValue : Prisma.DbNull
+}
+
 function sanitizeBoardConfigPayloadForActor(
   actor: AdminActor,
   body: Record<string, unknown>,
@@ -157,6 +191,13 @@ function buildBoardAdvancedPayload(body: Record<string, unknown>, currentConfig?
     minViewVipLevel: parseNullableNumber(body.minViewVipLevel),
     minPostVipLevel: parseNullableNumber(body.minPostVipLevel),
     minReplyVipLevel: parseNullableNumber(body.minReplyVipLevel),
+    postIdentityGateInherit: parseNullableBoolean(body.postIdentityGateInherit) ?? undefined,
+    replyIdentityGateInherit: parseNullableBoolean(body.replyIdentityGateInherit) ?? undefined,
+    postRequiredVerificationTypeIds: parseStringList(body.postRequiredVerificationTypeIds),
+    postRequiredBadgeIds: parseStringList(body.postRequiredBadgeIds),
+    replyRequiredVerificationTypeIds: parseStringList(body.replyRequiredVerificationTypeIds),
+    replyRequiredBadgeIds: parseStringList(body.replyRequiredBadgeIds),
+    postEditRulesJson: buildPostEditRulesJson(body, { isBoard: true }),
     requirePostReview: body.requirePostReview === undefined ? undefined : parseBoolean(body.requirePostReview),
     requireCommentReview: body.requireCommentReview === undefined ? undefined : parseBoolean(body.requireCommentReview),
     showInHomeFeed: parseNullableBoolean(body.showInHomeFeed),
@@ -223,6 +264,11 @@ function buildZonePayload(
     minViewVipLevel: parseNullableNumber(body.minViewVipLevel) ?? 0,
     minPostVipLevel: parseNullableNumber(body.minPostVipLevel) ?? 0,
     minReplyVipLevel: parseNullableNumber(body.minReplyVipLevel) ?? 0,
+    postRequiredVerificationTypeIds: parseStringList(body.postRequiredVerificationTypeIds) ?? [],
+    postRequiredBadgeIds: parseStringList(body.postRequiredBadgeIds) ?? [],
+    replyRequiredVerificationTypeIds: parseStringList(body.replyRequiredVerificationTypeIds) ?? [],
+    replyRequiredBadgeIds: parseStringList(body.replyRequiredBadgeIds) ?? [],
+    postEditRulesJson: buildPostEditRulesJson(body, { isBoard: false }),
     postListDisplayMode: normalizeNullablePostListDisplayMode(body.postListDisplayMode) ?? null,
     postListLoadMode: normalizeNullablePostListLoadMode(body.postListLoadMode) ?? null,
   }
@@ -265,6 +311,9 @@ export async function createStructureItem(params: {
 }) {
   if (!isSiteAdmin(params.actor)) {
     apiError(403, "仅管理员可创建分区或节点")
+  }
+  if (!await canAdminWithPermissionOverrides(params.actor, "admin.structure.create")) {
+    apiError(403, "无权创建分区或节点")
   }
 
   const rawBody = params.body as Record<string, unknown>
@@ -322,6 +371,10 @@ export async function updateStructureItem(params: {
   adminId: number
   actor: AdminActor
 }) {
+  if (isSiteAdmin(params.actor) && !await canAdminWithPermissionOverrides(params.actor, "admin.structure.edit")) {
+    apiError(403, "无权编辑分区或节点")
+  }
+
   const rawBody = params.body as Record<string, unknown>
   const type = readOptionalStringField(rawBody, "type")
   const id = readOptionalStringField(rawBody, "id")
@@ -400,8 +453,9 @@ export async function deleteStructureItem(params: {
   requestIp: string | null
   actor: AdminActor
 }) {
-  if (!isSiteAdmin(params.actor)) {
-    apiError(403, "仅管理员可删除分区或节点")
+  const actorIsFounder = params.actor.role === "ADMIN" ? await isFounderAdmin(params.actor.id) : false
+  if (!await canAdminWithPermissionOverrides(params.actor, "admin.structure.delete", { isFounder: actorIsFounder })) {
+    apiError(403, "仅超级管理员可删除分区或节点")
   }
 
   const rawBody = params.body as Record<string, unknown>

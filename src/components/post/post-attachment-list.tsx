@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Modal } from "@/components/ui/modal"
 import { toast } from "@/components/ui/toast"
 import { copyTextToClipboard } from "@/lib/clipboard"
+import { formatCompactPointValue } from "@/lib/formatters"
 import { addPostReplyCreatedListener } from "@/lib/post-discussion-events"
 
 function formatFileSize(fileSize: number | null | undefined) {
@@ -92,14 +93,14 @@ function isReplyRequirementBlocker(blockedReason: string) {
   return blockedReason === "回复本帖后可下载" || blockedReason === "登录并回复本帖后可下载"
 }
 
-export function PostAttachmentList({ postId, attachments, pointName }: { postId: string; attachments: PostAttachmentListItem[]; pointName: string }) {
+export function PostAttachmentList(props: { postId: string; attachments: PostAttachmentListItem[]; pointName: string }) {
+  return <PostAttachmentListContent key={JSON.stringify(props.attachments)} {...props} />
+}
+
+function PostAttachmentListContent({ postId, attachments, pointName }: { postId: string; attachments: PostAttachmentListItem[]; pointName: string }) {
   const [items, setItems] = useState(attachments)
   const [pendingAttachmentId, setPendingAttachmentId] = useState<string | null>(null)
   const [revealedAttachment, setRevealedAttachment] = useState<RevealedExternalAttachment | null>(null)
-
-  useEffect(() => {
-    setItems(attachments)
-  }, [attachments])
 
   useEffect(() => {
     return addPostReplyCreatedListener((detail) => {
@@ -306,7 +307,7 @@ export function PostAttachmentList({ postId, attachments, pointName }: { postId:
                   ) : attachment.canPurchase ? (
                     <Button type="button" className="h-9 px-4 text-xs" onClick={() => void handlePurchase(attachment)} disabled={isPending}>
                       {isPending ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : <Download className="mr-1.5 h-3.5 w-3.5" />}
-                      支付 {attachment.pointsCost} {pointName}
+                      支付 {formatCompactPointValue(attachment.pointsCost)} {pointName}
                     </Button>
                   ) : (
                     <Button type="button" variant="outline" className="h-9 px-4 text-xs" disabled>

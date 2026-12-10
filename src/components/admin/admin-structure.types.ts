@@ -1,5 +1,12 @@
 import type { BoardSidebarLinkItem } from "@/lib/board-sidebar-config"
 import type { BoardItem, ZoneItem } from "@/lib/admin-structure-management"
+import type { PostEditWindowRuleSubject } from "@/lib/post-edit-window"
+
+export interface BoardApplicationZoneOption {
+  id: string
+  name: string
+  slug: string
+}
 
 export interface StructureManagerProps {
   zones: ZoneItem[]
@@ -12,6 +19,18 @@ export interface StructureManagerProps {
   }
   canReviewBoardApplications: boolean
   pendingBoardApplicationCount: number
+  verificationTypes: Array<{
+    id: string
+    name: string
+    slug: string
+    status: boolean
+  }>
+  badges: Array<{
+    id: string
+    name: string
+    code: string
+    status: boolean
+  }>
   initialFilters: {
     keyword: string
     zoneId: string
@@ -59,7 +78,7 @@ export interface BoardApplicationItem {
 }
 
 export interface AdminBoardApplicationManagerProps {
-  zones: ZoneItem[]
+  zones: BoardApplicationZoneOption[]
   boardApplications: BoardApplicationItem[]
   canReviewBoardApplications: boolean
 }
@@ -82,6 +101,13 @@ export interface BoardApplicationReviewFormState {
 }
 
 export type BoardSidebarLinkDraft = BoardSidebarLinkItem
+
+export interface PostEditRuleDraft {
+  subject: PostEditWindowRuleSubject
+  threshold: string
+  targetId: string
+  minutes: string
+}
 
 export interface StructureFormState {
   name: string
@@ -112,6 +138,14 @@ export interface StructureFormState {
   minViewVipLevel: string
   minPostVipLevel: string
   minReplyVipLevel: string
+  postIdentityGateMode: "inherit" | "custom"
+  replyIdentityGateMode: "inherit" | "custom"
+  postRequiredVerificationTypeIds: string[]
+  postRequiredBadgeIds: string[]
+  replyRequiredVerificationTypeIds: string[]
+  replyRequiredBadgeIds: string[]
+  postEditRuleMode: "inherit" | "custom"
+  postEditRules: PostEditRuleDraft[]
   requirePostReview: boolean
   requireCommentReview: boolean
   showInHomeFeed: string

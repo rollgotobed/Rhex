@@ -1,12 +1,10 @@
-import { revalidatePath } from "next/cache"
-
 import { replacePostTags } from "@/db/post-taxonomy-queries"
 import { apiError, apiSuccess, createAdminRouteHandler, readJsonBody, requireStringField } from "@/lib/api-route"
 import { getRequestIp, writeAdminLog } from "@/lib/admin"
-import { revalidateContentListCaches } from "@/lib/content-list-cache"
+import { canAdminWithPermissionOverrides } from "@/lib/admin-permission-overrides"
+import { getAdminManagementTier } from "@/lib/admin-permission-policy"
+import { revalidateUpdatedPostMutation } from "@/lib/content-mutation-revalidation"
 import { ensureCanManagePost } from "@/lib/moderator-permissions"
-import { revalidatePostDetailCache } from "@/lib/post-detail-cache"
-import { expireTaxonomyCacheImmediately } from "@/lib/taxonomy-cache"
 
 export const POST = createAdminRouteHandler(async ({ request, adminUser }) => {
   const body = await readJsonBody(request)
@@ -15,6 +13,14 @@ export const POST = createAdminRouteHandler(async ({ request, adminUser }) => {
 
   if (!Array.isArray(rawTags) || rawTags.some((item) => typeof item !== "string")) {
     apiError(400, "标签格式不正确")
+  }
+
+  if (adminUser.role === "ADMIN" && !await canAdminWithPermissionOverrides(adminUser, "admin.content.manage")) {
+    apiError(403, "无权更新帖子标签")
+  }
+
+  if (getAdminManagementTier(adminUser) === "REVIEWER") {
+    apiError(403, "审核员不能修改帖子标签")
   }
 
   const post = await ensureCanManagePost(adminUser, postId)
@@ -30,14 +36,14 @@ export const POST = createAdminRouteHandler(async ({ request, adminUser }) => {
     requestIp,
   )
 
-  revalidatePostDetailCache({ postId: post.id, slug: post.slug })
-  revalidateContentListCaches()
-  expireTaxonomyCacheImmediately()
-  revalidatePath(`/posts/${post.slug}`)
-  revalidatePath("/tags")
-  for (const tagSlug of result.affectedTagSlugs) {
-    revalidatePath(`/tags/${tagSlug}`)
-  }
+  revalidateUpdatedPostMutation({
+    postId: post.id,
+    postSlug: post.slug,
+    boardSlug: post.board.slug,
+    zoneSlug: post.board.zone?.slug,
+    authorId: post.authorId,
+    affectedTagSlugs: result.affectedTagSlugs,
+  })
 
   return apiSuccess({ tags: result.tags }, "标签已更新")
 }, {

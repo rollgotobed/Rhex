@@ -11,10 +11,11 @@ import { POST_LIST_LOAD_MODE_INFINITE, POST_LIST_LOAD_MODE_PAGINATION, type Post
 import { normalizePostListDisplayMode, POST_LIST_DISPLAY_MODE_DEFAULT, type PostListDisplayMode } from "@/lib/post-list-display"
 import { defaultSiteSettingsCreateInput } from "@/lib/site-settings-defaults"
 import { DEFAULT_GOD_COMMENT_AUTO_LIKE_THRESHOLD } from "@/lib/god-comment-settings"
-import { DEFAULT_THEME_CUSTOMIZATION_SETTINGS, type BuiltInThemePreset, type EditableThemePresetDefinition, type FontSizePreset, type FontSizePresetDefinition, type ThemeCustomizationSettings, type ThemeRuntimeSettings } from "@/lib/theme"
+import { DEFAULT_THEME_CUSTOMIZATION_SETTINGS, type BuiltInThemePreset, type EditableThemePresetDefinition, type FontSizePreset, type FontSizePresetDefinition, type PostContentImageMode, type ThemeCustomizationSettings, type ThemePreference, type ThemeRuntimeSettings } from "@/lib/theme"
 import type { InteractionGateCondition, InteractionGateSettings, MentionRecommendationSettings } from "@/lib/site-settings"
-import type { LeftSidebarDisplayMode, LeftSidebarHomeSettings, PostSlugGenerationMode, RegistrationEmailTemplateSettings, SiteSearchSettings, SiteTippingGiftItem } from "@/lib/site-settings"
+import type { LeftSidebarDisplayMode, LeftSidebarHomeSettings, LeftSidebarNavigationMode, PostSlugGenerationMode, RegistrationEmailTemplateSettings, SiteSearchSettings, SiteTippingGiftItem } from "@/lib/site-settings"
 import type { PasswordStrength } from "@/lib/password-policy"
+import type { SmsBuiltinProvider } from "@/lib/site-settings-app-state.types"
 
 export interface AdminBasicSettingsInitialSettings {
   siteName: string
@@ -43,7 +44,9 @@ export interface AdminBasicSettingsInitialSettings {
   homeSidebarStatsCardEnabled: boolean
   homeSidebarAnnouncementsEnabled: boolean
   userProfileIpLocationEnabled: boolean
+  userProfileIntroductionEnabled: boolean
   leftSidebarDisplayMode: LeftSidebarDisplayMode
+  leftSidebarNavigationMode: LeftSidebarNavigationMode
   leftSidebarHome: LeftSidebarHomeSettings
   theme: ThemeRuntimeSettings
   postSlugGenerationMode: PostSlugGenerationMode
@@ -56,6 +59,7 @@ export interface AdminBasicSettingsInitialSettings {
   registerInitialPoints: number
   registrationEnabled: boolean
   authPageShowcaseEnabled: boolean
+  authPageShowcaseText: string
   registrationRequireInviteCode: boolean
   registerInviteCodeEnabled: boolean
   registerInviteCodeHelpEnabled: boolean
@@ -71,6 +75,7 @@ export interface AdminBasicSettingsInitialSettings {
   commentEditableMinutes: number
   godCommentAutoLikeThreshold: number
   guestCanViewComments: boolean
+  forumRequireLoginToBrowse: boolean
   commentInitialVisibleReplies: number
   mentionRecommendations: MentionRecommendationSettings
   siteChatEnabled: boolean
@@ -111,6 +116,10 @@ export interface AdminBasicSettingsInitialSettings {
   sessionIpMismatchLogoutEnabled: boolean
   loginIpChangeEmailAlertEnabled: boolean
   passwordChangeRequireEmailVerification: boolean
+  oauthServerEnabled: boolean
+  oauthClientApplicationEnabled: boolean
+  oauthAccessTokenTtlMinutes: number
+  oauthRefreshTokenTtlDays: number
   registerPasswordMinLength: number
   registerPasswordStrength: PasswordStrength
   usernameSensitiveWordsEnabled: boolean
@@ -140,6 +149,7 @@ export interface AdminBasicSettingsInitialSettings {
   passkeyRpName?: string | null
   passkeyOrigin?: string | null
   smsEnabled: boolean
+  smsProvider: SmsBuiltinProvider
   smsCaptchaMode: "OFF" | "TURNSTILE" | "BUILTIN" | "POW"
   smsAliyunAccessKeyId?: string | null
   smsAliyunAccessKeySecret?: string | null
@@ -148,6 +158,14 @@ export interface AdminBasicSettingsInitialSettings {
   smsAliyunSignName: string
   smsAliyunTemplateCode: string
   smsAliyunCodeParamName: string
+  smsTencentSecretId?: string | null
+  smsTencentSecretKey?: string | null
+  smsTencentRegion: string
+  smsTencentEndpoint: string
+  smsTencentSmsSdkAppId: string
+  smsTencentSignName: string
+  smsTencentTemplateId: string
+  smsTencentTemplateParamKeys: string[]
   smtpEnabled: boolean
   smtpHost?: string | null
   smtpPort?: number | null
@@ -186,12 +204,18 @@ export interface AdminBasicSettingsDraft {
   homeSidebarStatsCardEnabled: boolean
   homeSidebarAnnouncementsEnabled: boolean
   userProfileIpLocationEnabled: boolean
+  userProfileIntroductionEnabled: boolean
   leftSidebarDisplayMode: LeftSidebarDisplayMode
+  leftSidebarNavigationMode: LeftSidebarNavigationMode
   leftSidebarHomeEnabled: boolean
   leftSidebarHomeName: string
   leftSidebarHomeIcon: string
+  defaultPreference: ThemePreference
   defaultThemePreset: BuiltInThemePreset
   defaultFontSizePreset: FontSizePreset
+  defaultMobileThemePreset: BuiltInThemePreset
+  defaultMobileFontSizePreset: FontSizePreset
+  postContentImageMode: PostContentImageMode
   fontSizePresets: Record<FontSizePreset, FontSizePresetDefinition>
   themePresets: Record<BuiltInThemePreset, EditableThemePresetDefinition>
   postSlugGenerationMode: PostSlugGenerationMode
@@ -203,6 +227,7 @@ export interface AdminBasicSettingsDraft {
   commentEditableMinutes: string
   godCommentAutoLikeThreshold: string
   guestCanViewComments: boolean
+  forumRequireLoginToBrowse: boolean
   commentInitialVisibleReplies: string
   mentionDefaultUsernames: string
   siteChatEnabled: boolean
@@ -213,7 +238,9 @@ export interface AdminBasicSettingsDraft {
   anonymousPostAllowReplySwitch: boolean
   anonymousPostDefaultReplyAnonymous: boolean
   postCreateRequireEmailVerified: boolean
+  postCreateRequirePhoneVerified: boolean
   commentCreateRequireEmailVerified: boolean
+  commentCreateRequirePhoneVerified: boolean
   postCreateMinRegisteredMinutes: string
   commentCreateMinRegisteredMinutes: string
   inviteRewardInviter: string
@@ -221,6 +248,7 @@ export interface AdminBasicSettingsDraft {
   registerInitialPoints: string
   registrationEnabled: boolean
   authPageShowcaseEnabled: boolean
+  authPageShowcaseText: string
   registrationRequireInviteCode: boolean
   registerInviteCodeEnabled: boolean
   registerInviteCodeHelpEnabled: boolean
@@ -267,6 +295,10 @@ export interface AdminBasicSettingsDraft {
   sessionIpMismatchLogoutEnabled: boolean
   loginIpChangeEmailAlertEnabled: boolean
   passwordChangeRequireEmailVerification: boolean
+  oauthServerEnabled: boolean
+  oauthClientApplicationEnabled: boolean
+  oauthAccessTokenTtlMinutes: string
+  oauthRefreshTokenTtlDays: string
   registerPasswordMinLength: string
   registerPasswordStrength: PasswordStrength
   usernameSensitiveWordsEnabled: boolean
@@ -310,6 +342,7 @@ export interface AdminBasicSettingsDraft {
   passkeyRpName: string
   passkeyOrigin: string
   smsEnabled: boolean
+  smsProvider: SmsBuiltinProvider
   smsCaptchaMode: "OFF" | "TURNSTILE" | "BUILTIN" | "POW"
   smsAliyunAccessKeyId: string
   smsAliyunAccessKeySecret: string
@@ -318,6 +351,14 @@ export interface AdminBasicSettingsDraft {
   smsAliyunSignName: string
   smsAliyunTemplateCode: string
   smsAliyunCodeParamName: string
+  smsTencentSecretId: string
+  smsTencentSecretKey: string
+  smsTencentRegion: string
+  smsTencentEndpoint: string
+  smsTencentSmsSdkAppId: string
+  smsTencentSignName: string
+  smsTencentTemplateId: string
+  smsTencentTemplateParamKeys: string
   smtpEnabled: boolean
   smtpHost: string
   smtpPort: string
@@ -380,7 +421,9 @@ export function createAdminBasicSettingsDraft(initialSettings: AdminBasicSetting
   const postCreateConditions = interactionGates.actions.POST_CREATE?.conditions ?? []
   const commentCreateConditions = interactionGates.actions.COMMENT_CREATE?.conditions ?? []
   const postCreateRequireEmailVerified = postCreateConditions.some((condition) => condition.type === "EMAIL_VERIFIED")
+  const postCreateRequirePhoneVerified = postCreateConditions.some((condition) => condition.type === "PHONE_VERIFIED")
   const commentCreateRequireEmailVerified = commentCreateConditions.some((condition) => condition.type === "EMAIL_VERIFIED")
+  const commentCreateRequirePhoneVerified = commentCreateConditions.some((condition) => condition.type === "PHONE_VERIFIED")
   const postCreateMinRegisteredMinutes = getRegisteredMinutesConditionValue(interactionGates, "POST_CREATE")
   const commentCreateMinRegisteredMinutes = getRegisteredMinutesConditionValue(interactionGates, "COMMENT_CREATE")
   const defaultTippingAmounts = String(defaultSiteSettingsCreateInput.tippingAmounts)
@@ -423,12 +466,18 @@ export function createAdminBasicSettingsDraft(initialSettings: AdminBasicSetting
     homeSidebarStatsCardEnabled: coerceBoolean(initialSettings.homeSidebarStatsCardEnabled, true),
     homeSidebarAnnouncementsEnabled: coerceBoolean(initialSettings.homeSidebarAnnouncementsEnabled, true),
     userProfileIpLocationEnabled: coerceBoolean(initialSettings.userProfileIpLocationEnabled, false),
+    userProfileIntroductionEnabled: coerceBoolean(initialSettings.userProfileIntroductionEnabled, true),
     leftSidebarDisplayMode: initialSettings.leftSidebarDisplayMode ?? "DEFAULT",
+    leftSidebarNavigationMode: initialSettings.leftSidebarNavigationMode ?? "DEFAULT",
     leftSidebarHomeEnabled: coerceBoolean(initialSettings.leftSidebarHome?.enabled, true),
     leftSidebarHomeName: coerceString(initialSettings.leftSidebarHome?.name, "首页"),
     leftSidebarHomeIcon: coerceString(initialSettings.leftSidebarHome?.icon, "🏠"),
+    defaultPreference: themeCustomization.defaultPreference,
     defaultThemePreset: themeCustomization.defaultThemePreset,
     defaultFontSizePreset: themeCustomization.defaultFontSizePreset,
+    defaultMobileThemePreset: themeCustomization.defaultMobileThemePreset,
+    defaultMobileFontSizePreset: themeCustomization.defaultMobileFontSizePreset,
+    postContentImageMode: themeCustomization.postContentImageMode,
     fontSizePresets: themeCustomization.fontSizePresets,
     themePresets: themeCustomization.themePresets,
     postSlugGenerationMode: initialSettings.postSlugGenerationMode ?? "TITLE_TIMESTAMP",
@@ -440,6 +489,7 @@ export function createAdminBasicSettingsDraft(initialSettings: AdminBasicSetting
     commentEditableMinutes: coerceNumberString(initialSettings.commentEditableMinutes, 5),
     godCommentAutoLikeThreshold: coerceNumberString(initialSettings.godCommentAutoLikeThreshold, DEFAULT_GOD_COMMENT_AUTO_LIKE_THRESHOLD),
     guestCanViewComments: coerceBoolean(initialSettings.guestCanViewComments, true),
+    forumRequireLoginToBrowse: coerceBoolean(initialSettings.forumRequireLoginToBrowse, false),
     commentInitialVisibleReplies: coerceNumberString(initialSettings.commentInitialVisibleReplies, 10),
     mentionDefaultUsernames: (initialSettings.mentionRecommendations?.defaultUsernames ?? []).join("\n"),
     siteChatEnabled: coerceBoolean(initialSettings.siteChatEnabled, false),
@@ -450,7 +500,9 @@ export function createAdminBasicSettingsDraft(initialSettings: AdminBasicSetting
     anonymousPostAllowReplySwitch: coerceBoolean(initialSettings.anonymousPostAllowReplySwitch, true),
     anonymousPostDefaultReplyAnonymous: coerceBoolean(initialSettings.anonymousPostDefaultReplyAnonymous, true),
     postCreateRequireEmailVerified,
+    postCreateRequirePhoneVerified,
     commentCreateRequireEmailVerified,
+    commentCreateRequirePhoneVerified,
     postCreateMinRegisteredMinutes: coerceNumberString(postCreateMinRegisteredMinutes, 0),
     commentCreateMinRegisteredMinutes: coerceNumberString(commentCreateMinRegisteredMinutes, 0),
     inviteRewardInviter: coerceNumberString(initialSettings.inviteRewardInviter, 0),
@@ -458,6 +510,7 @@ export function createAdminBasicSettingsDraft(initialSettings: AdminBasicSetting
     registerInitialPoints: coerceNumberString(initialSettings.registerInitialPoints, 0),
     registrationEnabled: coerceBoolean(initialSettings.registrationEnabled, true),
     authPageShowcaseEnabled: coerceBoolean(initialSettings.authPageShowcaseEnabled, true),
+    authPageShowcaseText: coerceString(initialSettings.authPageShowcaseText),
     registrationRequireInviteCode: coerceBoolean(initialSettings.registrationRequireInviteCode, false),
     registerInviteCodeEnabled: coerceBoolean(initialSettings.registerInviteCodeEnabled, true),
     registerInviteCodeHelpEnabled: coerceBoolean(initialSettings.registerInviteCodeHelpEnabled, false),
@@ -504,6 +557,10 @@ export function createAdminBasicSettingsDraft(initialSettings: AdminBasicSetting
     sessionIpMismatchLogoutEnabled: coerceBoolean(initialSettings.sessionIpMismatchLogoutEnabled, true),
     loginIpChangeEmailAlertEnabled: coerceBoolean(initialSettings.loginIpChangeEmailAlertEnabled, false),
     passwordChangeRequireEmailVerification: coerceBoolean(initialSettings.passwordChangeRequireEmailVerification, false),
+    oauthServerEnabled: coerceBoolean(initialSettings.oauthServerEnabled, false),
+    oauthClientApplicationEnabled: coerceBoolean(initialSettings.oauthClientApplicationEnabled, false),
+    oauthAccessTokenTtlMinutes: coerceNumberString(initialSettings.oauthAccessTokenTtlMinutes, 60),
+    oauthRefreshTokenTtlDays: coerceNumberString(initialSettings.oauthRefreshTokenTtlDays, 30),
     registerPasswordMinLength: coerceNumberString(initialSettings.registerPasswordMinLength, 6),
     registerPasswordStrength: initialSettings.registerPasswordStrength ?? "LOW",
     usernameSensitiveWordsEnabled: coerceBoolean(initialSettings.usernameSensitiveWordsEnabled, false),
@@ -551,6 +608,7 @@ export function createAdminBasicSettingsDraft(initialSettings: AdminBasicSetting
     passkeyRpName: initialSettings.passkeyRpName ?? "",
     passkeyOrigin: initialSettings.passkeyOrigin ?? "",
     smsEnabled: coerceBoolean(initialSettings.smsEnabled, false),
+    smsProvider: initialSettings.smsProvider ?? "aliyun",
     smsCaptchaMode: initialSettings.smsCaptchaMode ?? "OFF",
     smsAliyunAccessKeyId: initialSettings.smsAliyunAccessKeyId ?? "",
     smsAliyunAccessKeySecret: initialSettings.smsAliyunAccessKeySecret ?? "",
@@ -559,6 +617,14 @@ export function createAdminBasicSettingsDraft(initialSettings: AdminBasicSetting
     smsAliyunSignName: initialSettings.smsAliyunSignName ?? "",
     smsAliyunTemplateCode: initialSettings.smsAliyunTemplateCode ?? "",
     smsAliyunCodeParamName: initialSettings.smsAliyunCodeParamName || "code",
+    smsTencentSecretId: initialSettings.smsTencentSecretId ?? "",
+    smsTencentSecretKey: initialSettings.smsTencentSecretKey ?? "",
+    smsTencentRegion: initialSettings.smsTencentRegion || "ap-guangzhou",
+    smsTencentEndpoint: initialSettings.smsTencentEndpoint || "sms.tencentcloudapi.com",
+    smsTencentSmsSdkAppId: initialSettings.smsTencentSmsSdkAppId ?? "",
+    smsTencentSignName: initialSettings.smsTencentSignName ?? "",
+    smsTencentTemplateId: initialSettings.smsTencentTemplateId ?? "",
+    smsTencentTemplateParamKeys: (initialSettings.smsTencentTemplateParamKeys ?? ["code"]).join(","),
     smtpEnabled: coerceBoolean(initialSettings.smtpEnabled, false),
     smtpHost: initialSettings.smtpHost ?? "",
     smtpPort: initialSettings.smtpPort ? String(initialSettings.smtpPort) : "",
@@ -590,15 +656,21 @@ export function buildAdminBasicSettingsPayload(draft: AdminBasicSettingsDraft, m
       homeSidebarStatsCardEnabled: draft.homeSidebarStatsCardEnabled,
       homeSidebarAnnouncementsEnabled: draft.homeSidebarAnnouncementsEnabled,
       userProfileIpLocationEnabled: draft.userProfileIpLocationEnabled,
+      userProfileIntroductionEnabled: draft.userProfileIntroductionEnabled,
       leftSidebarDisplayMode: draft.leftSidebarDisplayMode,
+      leftSidebarNavigationMode: draft.leftSidebarNavigationMode,
       leftSidebarHome: {
         enabled: draft.leftSidebarHomeEnabled,
         name: draft.leftSidebarHomeName,
         icon: draft.leftSidebarHomeIcon,
       },
       themeCustomization: {
+        defaultPreference: draft.defaultPreference,
         defaultThemePreset: draft.defaultThemePreset,
         defaultFontSizePreset: draft.defaultFontSizePreset,
+        defaultMobileThemePreset: draft.defaultMobileThemePreset,
+        defaultMobileFontSizePreset: draft.defaultMobileFontSizePreset,
+        postContentImageMode: draft.postContentImageMode,
         fontSizePresets: draft.fontSizePresets,
         themePresets: draft.themePresets,
       },
@@ -620,6 +692,7 @@ export function buildAdminBasicSettingsPayload(draft: AdminBasicSettingsDraft, m
       registerInitialPoints: Number(draft.registerInitialPoints),
       registrationEnabled: draft.registrationEnabled,
       authPageShowcaseEnabled: draft.authPageShowcaseEnabled,
+      authPageShowcaseText: draft.authPageShowcaseText,
       registrationRequireInviteCode: draft.registrationRequireInviteCode,
       registerInviteCodeEnabled: draft.registerInviteCodeEnabled,
       registerInviteCodeHelpEnabled: draft.registerInviteCodeHelpEnabled,
@@ -636,6 +709,10 @@ export function buildAdminBasicSettingsPayload(draft: AdminBasicSettingsDraft, m
       sessionIpMismatchLogoutEnabled: draft.sessionIpMismatchLogoutEnabled,
       loginIpChangeEmailAlertEnabled: draft.loginIpChangeEmailAlertEnabled,
       passwordChangeRequireEmailVerification: draft.passwordChangeRequireEmailVerification,
+      oauthServerEnabled: draft.oauthServerEnabled,
+      oauthClientApplicationEnabled: draft.oauthClientApplicationEnabled,
+      oauthAccessTokenTtlMinutes: Number(draft.oauthAccessTokenTtlMinutes),
+      oauthRefreshTokenTtlDays: Number(draft.oauthRefreshTokenTtlDays),
       registerPasswordMinLength: Number(draft.registerPasswordMinLength),
       registerPasswordStrength: draft.registerPasswordStrength,
       usernameSensitiveWordsEnabled: draft.usernameSensitiveWordsEnabled,
@@ -679,6 +756,7 @@ export function buildAdminBasicSettingsPayload(draft: AdminBasicSettingsDraft, m
       passkeyRpName: draft.passkeyRpName,
       passkeyOrigin: draft.passkeyOrigin,
       smsEnabled: draft.smsEnabled,
+      smsProvider: draft.smsProvider,
       smsCaptchaMode: draft.smsCaptchaMode,
       smsAliyunAccessKeyId: draft.smsAliyunAccessKeyId,
       smsAliyunAccessKeySecret: draft.smsAliyunAccessKeySecret,
@@ -687,6 +765,14 @@ export function buildAdminBasicSettingsPayload(draft: AdminBasicSettingsDraft, m
       smsAliyunSignName: draft.smsAliyunSignName,
       smsAliyunTemplateCode: draft.smsAliyunTemplateCode,
       smsAliyunCodeParamName: draft.smsAliyunCodeParamName,
+      smsTencentSecretId: draft.smsTencentSecretId,
+      smsTencentSecretKey: draft.smsTencentSecretKey,
+      smsTencentRegion: draft.smsTencentRegion,
+      smsTencentEndpoint: draft.smsTencentEndpoint,
+      smsTencentSmsSdkAppId: draft.smsTencentSmsSdkAppId,
+      smsTencentSignName: draft.smsTencentSignName,
+      smsTencentTemplateId: draft.smsTencentTemplateId,
+      smsTencentTemplateParamKeys: draft.smsTencentTemplateParamKeys,
       smtpEnabled: draft.smtpEnabled,
       smtpHost: draft.smtpHost,
       smtpPort: Number(draft.smtpPort),
@@ -708,6 +794,7 @@ export function buildAdminBasicSettingsPayload(draft: AdminBasicSettingsDraft, m
   return {
     tippingEnabled: draft.tippingEnabled,
     guestCanViewComments: draft.guestCanViewComments,
+    forumRequireLoginToBrowse: draft.forumRequireLoginToBrowse,
     commentInitialVisibleReplies: Number(draft.commentInitialVisibleReplies),
     mentionDefaultUsernames: draft.mentionDefaultUsernames,
     siteChatEnabled: draft.siteChatEnabled,
@@ -721,7 +808,9 @@ export function buildAdminBasicSettingsPayload(draft: AdminBasicSettingsDraft, m
     anonymousPostAllowReplySwitch: draft.anonymousPostAllowReplySwitch,
     anonymousPostDefaultReplyAnonymous: draft.anonymousPostDefaultReplyAnonymous,
     postCreateRequireEmailVerified: draft.postCreateRequireEmailVerified,
+    postCreateRequirePhoneVerified: draft.postCreateRequirePhoneVerified,
     commentCreateRequireEmailVerified: draft.commentCreateRequireEmailVerified,
+    commentCreateRequirePhoneVerified: draft.commentCreateRequirePhoneVerified,
     postCreateMinRegisteredMinutes: Number(draft.postCreateMinRegisteredMinutes),
     commentCreateMinRegisteredMinutes: Number(draft.commentCreateMinRegisteredMinutes),
     commentPageSize: Number(draft.commentPageSize),

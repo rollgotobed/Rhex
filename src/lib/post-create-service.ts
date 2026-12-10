@@ -19,6 +19,7 @@ import { verifyCreatePostCaptchaWithAddonProviders } from "@/lib/addon-captcha-p
 import { readAddonFormFieldsFromBody } from "@/lib/addon-form-fields"
 import { resolveHookedStringValue } from "@/lib/addon-hook-values"
 import { apiError } from "@/lib/api-route"
+import { canAdminActorManageBoardWithPermission } from "@/lib/admin-scope-permissions"
 import { checkBoardPermission, getBoardAccessContextBySlug } from "@/lib/board-access"
 import { extractSummaryFromContent } from "@/lib/content"
 import { enforceSensitiveText } from "@/lib/content-safety"
@@ -36,6 +37,7 @@ import { applyPointDelta, prepareScopedPointDelta } from "@/lib/point-center"
 import { normalizePostAttachmentInputs, syncPostAttachments } from "@/lib/post-attachments"
 import { processInternalPostCardEmbeds } from "@/lib/post-card-embed.server"
 import { buildPostContentDocument, getAllPostContentText, serializePostContentDocument } from "@/lib/post-content"
+import { resolvePostEditableUntil, resolvePostEditWindowMinutes } from "@/lib/post-edit-window"
 import { createPostRedPacketAfterPostCreated, normalizePostRedPacketConfig } from "@/lib/post-red-packets"
 import type { StoredPostRewardPoolConfig } from "@/lib/post-reward-pool-config"
 import { normalizeManualTags, syncPostTaxonomy } from "@/lib/post-editor"
@@ -44,6 +46,7 @@ import { POINT_LOG_EVENT_TYPES } from "@/lib/point-log-events"
 import { buildPostSlug } from "@/lib/post-slug"
 import { getSiteSettings } from "@/lib/site-settings"
 import { validatePostPayload } from "@/lib/validators"
+import { resolveAdminActorFromSessionUser } from "@/lib/moderator-permissions"
 
 const MAX_POST_SLUG_RETRY_COUNT = 8
 
@@ -169,16 +172,21 @@ export async function createPostFlow(body: unknown, options: CreatePostFlowOptio
   const loginUnlockSafety = loginUnlockContent ? await enforceSensitiveText({ scene: "post.content", text: loginUnlockContent }) : null
   const replyUnlockSafety = replyUnlockContent ? await enforceSensitiveText({ scene: "post.content", text: replyUnlockContent }) : null
   const purchaseUnlockSafety = purchaseUnlockContent ? await enforceSensitiveText({ scene: "post.content", text: purchaseUnlockContent }) : null
+  const postCardEmbedOptions = {
+    requestUrl: options.request.url,
+    requestHeaders: options.request.headers,
+    postLinkDisplayMode: settings.postLinkDisplayMode,
+  }
   const [
     publicContentWithCards,
     loginUnlockContentWithCards,
     replyUnlockContentWithCards,
     purchaseUnlockContentWithCards,
   ] = await Promise.all([
-    processInternalPostCardEmbeds(contentSafety.sanitizedText, { requestUrl: options.request.url, requestHeaders: options.request.headers }),
-    loginUnlockSafety ? processInternalPostCardEmbeds(loginUnlockSafety.sanitizedText, { requestUrl: options.request.url, requestHeaders: options.request.headers }) : "",
-    replyUnlockSafety ? processInternalPostCardEmbeds(replyUnlockSafety.sanitizedText, { requestUrl: options.request.url, requestHeaders: options.request.headers }) : "",
-    purchaseUnlockSafety ? processInternalPostCardEmbeds(purchaseUnlockSafety.sanitizedText, { requestUrl: options.request.url, requestHeaders: options.request.headers }) : "",
+    processInternalPostCardEmbeds(contentSafety.sanitizedText, postCardEmbedOptions),
+    loginUnlockSafety ? processInternalPostCardEmbeds(loginUnlockSafety.sanitizedText, postCardEmbedOptions) : "",
+    replyUnlockSafety ? processInternalPostCardEmbeds(replyUnlockSafety.sanitizedText, postCardEmbedOptions) : "",
+    purchaseUnlockSafety ? processInternalPostCardEmbeds(purchaseUnlockSafety.sanitizedText, postCardEmbedOptions) : "",
   ])
 
   const contentDocument = buildPostContentDocument({
@@ -260,7 +268,7 @@ export async function createPostFlow(body: unknown, options: CreatePostFlowOptio
     apiError(403, "当前节点暂不允许发帖")
   }
 
-  const permission = checkBoardPermission(author, boardContext.settings, "post")
+  const permission = checkBoardPermission(author, boardContext.settings, "post", settings.pointName)
   if (!permission.allowed) {
     apiError(403, permission.message || "当前没有发帖权限")
   }
@@ -327,11 +335,26 @@ export async function createPostFlow(body: unknown, options: CreatePostFlowOptio
   })
 
   const statusMode = options.statusMode ?? "AUTO"
+  const adminActor = await resolveAdminActorFromSessionUser(author)
+  const skipsAutoReview = Boolean(
+    adminActor
+    && await canAdminActorManageBoardWithPermission(
+      adminActor,
+      "admin.content.manage",
+      boardContext.board.id,
+      boardContext.board.zoneId,
+    ),
+  )
   const shouldPending = statusMode === "PENDING"
     ? true
     : statusMode === "PUBLISHED"
       ? false
-      : Boolean(boardContext.settings.requirePostReview)
+      : !skipsAutoReview && Boolean(boardContext.settings.requirePostReview)
+  const postEditableMinutes = resolvePostEditWindowMinutes(
+    settings.postEditableMinutes,
+    boardContext.settings.postEditRules,
+    author,
+  )
   const contentAdjusted = Boolean(
     titleHookAdjusted
     || contentHookAdjusted
@@ -352,6 +375,7 @@ export async function createPostFlow(body: unknown, options: CreatePostFlowOptio
     try {
       post = await runPostCreateTransaction(async (tx) => {
         const lotteryData = normalizedLottery?.data
+        const createdAt = new Date()
         const postCreateData: Prisma.PostUncheckedCreateInput = {
           title: titleSafety.sanitizedText,
           slug,
@@ -375,8 +399,10 @@ export async function createPostFlow(body: unknown, options: CreatePostFlowOptio
           lotteryStartsAt: postType === "LOTTERY" ? (lotteryData?.startsAt ?? new Date()) : null,
           lotteryEndsAt: postType === "LOTTERY" ? (lotteryData?.endsAt ?? null) : null,
           lotteryParticipantGoal: postType === "LOTTERY" ? (lotteryData?.participantGoal ?? null) : null,
-          editableUntil: new Date(Date.now() + Math.max(0, settings.postEditableMinutes) * 60 * 1000),
-          publishedAt: shouldPending ? null : new Date(),
+          createdAt,
+          activityAt: createdAt,
+          editableUntil: resolvePostEditableUntil(createdAt, postEditableMinutes),
+          publishedAt: shouldPending ? null : createdAt,
           reviewNote: shouldPending ? "当前节点开启发帖审核，帖子已进入审核" : null,
           pollOptions: postType === "POLL" ? { create: pollOptions.map((option, index) => ({ content: option, sortOrder: index })) } : undefined,
           lotteryPrizes: postType === "LOTTERY" ? { create: buildLotteryPrizeCreateInputs(lotteryData?.prizes ?? [], settings) } : undefined,
@@ -535,7 +561,7 @@ export async function createPostFlow(body: unknown, options: CreatePostFlowOptio
     apiError(500, "帖子 slug 生成失败，请稍后再试")
   }
 
-  await syncPostTaxonomy(post.id, titleSafety.sanitizedText, serializedContent, sanitizedManualTags)
+  const taxonomyResult = await syncPostTaxonomy(post.id, titleSafety.sanitizedText, serializedContent, sanitizedManualTags)
 
   if (createdAuction?.status === "ACTIVE") {
     await enqueuePostAuctionSettlement(createdAuction.id, createdAuction.endsAt)
@@ -544,9 +570,12 @@ export async function createPostFlow(body: unknown, options: CreatePostFlowOptio
   return {
     post,
     author,
+    boardSlug: boardContext.board.slug,
+    zoneSlug: boardContext.zone?.slug,
     auction: createdAuction,
     shouldPending,
     contentAdjusted,
     mentionUserIds,
+    affectedTagSlugs: taxonomyResult.affectedTagSlugs,
   }
 }

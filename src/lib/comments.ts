@@ -2,12 +2,27 @@ import { findCommentEffectFeedbackByCommentIds } from "@/db/comment-effect-feedb
 import { countRootCommentsByPostId, countUserRepliesByPostId, countVisibleCommentsByPostId, findCommentRewardClaimsByCommentIds, findCommentsByIds, findFlatCommentPositionLookupsByPostId, findFlatCommentsByPostId, findRepliesByParentIds, findRootCommentsByPostId } from "@/db/comment-queries"
 import { countPostGiftEventsBySenderForCommentIds, listCommentGiftStatsByCommentIds, listCommentGiftSupportAggregatesByCommentIds, listRecentCommentGiftEventsByCommentIds, type PostGiftRecentEventItem, type PostGiftStatItem } from "@/db/post-gift-queries"
 import { countPostTipEventsBySenderForCommentIds, findPostTipSupportersByIds, listCommentTipSupportAggregatesByCommentIds } from "@/db/post-tip-queries"
-import { getAiAgentUserId } from "@/lib/ai-agent"
+import { unstable_cache } from "next/cache"
+
+import { getAiAgentUserIds } from "@/lib/ai-agent"
 import { formatRelativeTime } from "@/lib/formatters"
 import type { AnonymousDisplayIdentity } from "@/lib/post-anonymous"
+import {
+  getPostCommentListCacheTag,
+  getPostViewerCacheTag,
+  POST_COMMENT_LIST_CACHE_TAG,
+  POST_PERSONALIZED_CACHE_REVALIDATE_SECONDS,
+} from "@/lib/post-detail-cache"
 import type { PostTipLeaderboardItem } from "@/lib/post-tips"
 import type { PostRewardPoolEffectFeedback } from "@/lib/post-reward-effect-feedback"
 import type { PostRewardPoolMode } from "@/lib/post-reward-pool-config"
+import type {
+  PublicUserDisplayedBadge,
+  PublicUserIdentityTag,
+  PublicUserLevelBadge,
+  PublicUserRoleBadge,
+  PublicUserVerificationBadge,
+} from "@/lib/user-presentation"
 import {
   applyHookedUserPresentationToCommentThreads,
   applyHookedUserPresentationToFlatCommentItems,
@@ -40,29 +55,19 @@ export interface SiteCommentReplyItem {
   authorIsAnonymous?: boolean
   authorIsAiAgent?: boolean
   authorId: number
+  authorPublicUid?: string | null
   authorUsername: string
   authorAvatarPath?: string | null
   authorRole: "USER" | "MODERATOR" | "ADMIN"
   authorStatus: "ACTIVE" | "MUTED" | "BANNED" | "INACTIVE"
+  authorLevel?: number | null
   authorIsVip?: boolean
   authorVipLevel?: number
-  authorVerification?: {
-    id: string
-    name: string
-    color: string
-    iconText?: string | null
-    customIconText?: string | null
-    description?: string | null
-    customDescription?: string | null
-  } | null
-  authorDisplayedBadges?: Array<{
-    id: string
-    code?: string | null
-    name: string
-    description?: string | null
-    color: string
-    iconText?: string | null
-  }>
+  authorLevelBadge?: PublicUserLevelBadge | null
+  authorVerification?: PublicUserVerificationBadge | null
+  authorDisplayedBadges?: PublicUserDisplayedBadge[]
+  authorRoleBadge?: PublicUserRoleBadge | null
+  authorIdentityTags?: PublicUserIdentityTag[]
   isPostAuthor: boolean
   postId: string
   replyToAuthor?: string
@@ -105,29 +110,19 @@ export interface SiteCommentItem {
   authorIsAnonymous?: boolean
   authorIsAiAgent?: boolean
   authorId: number
+  authorPublicUid?: string | null
   authorUsername: string
   authorAvatarPath?: string | null
   authorRole: "USER" | "MODERATOR" | "ADMIN"
   authorStatus: "ACTIVE" | "MUTED" | "BANNED" | "INACTIVE"
+  authorLevel?: number | null
   authorIsVip?: boolean
   authorVipLevel?: number
-  authorVerification?: {
-    id: string
-    name: string
-    color: string
-    iconText?: string | null
-    customIconText?: string | null
-    description?: string | null
-    customDescription?: string | null
-  } | null
-  authorDisplayedBadges?: Array<{
-    id: string
-    code?: string | null
-    name: string
-    description?: string | null
-    color: string
-    iconText?: string | null
-  }>
+  authorLevelBadge?: PublicUserLevelBadge | null
+  authorVerification?: PublicUserVerificationBadge | null
+  authorDisplayedBadges?: PublicUserDisplayedBadge[]
+  authorRoleBadge?: PublicUserRoleBadge | null
+  authorIdentityTags?: PublicUserIdentityTag[]
   isPostAuthor: boolean
   postId: string
   isPrivate?: boolean
@@ -163,6 +158,15 @@ export interface GetCommentsOptions {
   viewMode?: "tree" | "flat"
 }
 
+interface CommentViewerContext {
+  userId?: number
+  isAdmin?: boolean
+  postAuthorId?: number
+  postIsAnonymous?: boolean
+  commentsVisibleToAuthorOnly?: boolean
+  anonymousPostAuthor?: AnonymousDisplayIdentity | null
+}
+
 export type SiteFlatCommentItem = {
   type: "comment"
   comment: SiteCommentItem
@@ -187,6 +191,7 @@ interface CommentQueryUser {
   avatarPath: string | null
   role: "USER" | "MODERATOR" | "ADMIN"
   status: "ACTIVE" | "MUTED" | "BANNED" | "INACTIVE"
+  level: number
   vipLevel: number | null
   vipExpiresAt: Date | null
   userBadges?: Array<{
@@ -207,6 +212,7 @@ interface CommentQueryUser {
     customDescription?: string | null
     type: {
       id: string
+      slug?: string | null
       name: string
       color: string
       iconText?: string | null
@@ -237,6 +243,7 @@ function mapDisplayedBadges(user: CommentQueryUser) {
       description: item.badge.description,
       color: item.badge.color,
       iconText: item.badge.iconText,
+      displayOrder: item.displayOrder ?? null,
     }))
 }
 
@@ -248,6 +255,7 @@ function mapVerification(user: CommentQueryUser) {
 
   return {
     id: item.type.id,
+    slug: item.type.slug,
     name: item.type.name,
     color: item.type.color,
     iconText: item.type.iconText,
@@ -264,10 +272,14 @@ function getAnonymousCommentIdentity(identity?: AnonymousDisplayIdentity | null)
     authorAvatarPath: identity?.avatarPath ?? null,
     authorRole: "USER" as const,
     authorStatus: identity?.status ?? "ACTIVE" as const,
+    authorLevel: undefined,
+    authorLevelBadge: null,
     authorIsVip: false,
     authorVipLevel: 0,
     authorVerification: null,
     authorDisplayedBadges: [],
+    authorRoleBadge: identity?.authorRoleBadge ?? null,
+    authorIdentityTags: identity?.authorIdentityTags ?? [],
   }
 }
 
@@ -286,24 +298,54 @@ function buildPrivateCommentPlaceholder(recipientName?: string | null) {
     : "此回复为私密回复"
 }
 
-export async function getCommentsByPostId(
+function normalizeCommentOptions(options: GetCommentsOptions = {}) {
+  return {
+    sort: options.sort ?? "oldest",
+    page: Math.max(1, options.page ?? 1),
+    pageSize: Math.min(50, Math.max(1, options.pageSize ?? 10)),
+    viewMode: options.viewMode ?? "tree",
+  }
+}
+
+function buildAnonymousIdentityCacheKey(identity?: AnonymousDisplayIdentity | null) {
+  if (!identity) {
+    return "none"
+  }
+
+  return JSON.stringify({
+    id: identity.id,
+    username: identity.username,
+    name: identity.name,
+    avatarPath: identity.avatarPath ?? null,
+    status: identity.status,
+    authorIsVip: identity.authorIsVip ?? false,
+    authorVipLevel: identity.authorVipLevel ?? 0,
+    authorVerification: identity.authorVerification ?? null,
+    authorDisplayedBadges: identity.authorDisplayedBadges ?? [],
+    authorRoleBadge: identity.authorRoleBadge ?? null,
+    authorIdentityTags: identity.authorIdentityTags ?? [],
+  })
+}
+
+function buildCommentViewerCacheKey(viewer?: CommentViewerContext) {
+  return [
+    viewer?.userId ? `user:${viewer.userId}` : "guest",
+    viewer?.isAdmin ? "admin" : "member",
+    `post-author:${viewer?.postAuthorId ?? "none"}`,
+    `post-anonymous:${viewer?.postIsAnonymous ? "1" : "0"}`,
+    `author-only:${viewer?.commentsVisibleToAuthorOnly ? "1" : "0"}`,
+    `anonymous-mask:${buildAnonymousIdentityCacheKey(viewer?.anonymousPostAuthor)}`,
+  ]
+}
+
+async function readCommentsByPostId(
   postId: string,
   options: GetCommentsOptions = {},
-  viewer?: {
-    userId?: number
-    isAdmin?: boolean
-    postAuthorId?: number
-    postIsAnonymous?: boolean
-    commentsVisibleToAuthorOnly?: boolean
-    anonymousPostAuthor?: AnonymousDisplayIdentity | null
-  },
+  viewer?: CommentViewerContext,
 ): Promise<SiteCommentListResult> {
-  const sort = options.sort ?? "oldest"
-  const page = Math.max(1, options.page ?? 1)
-  const pageSize = Math.min(50, Math.max(1, options.pageSize ?? 10))
-  const viewMode = options.viewMode ?? "tree"
+  const { sort, page, pageSize, viewMode } = normalizeCommentOptions(options)
   try {
-    const aiAgentUserId = await getAiAgentUserId()
+    const aiAgentUserIds = new Set(await getAiAgentUserIds())
 
     const shouldMaskComment = (authorId: number) => {
       if (!viewer?.commentsVisibleToAuthorOnly) {
@@ -417,16 +459,20 @@ export async function getCommentsByPostId(
         postId,
         author: displayAsAnonymous ? anonymousCommentIdentity.author : (comment.user.nickname ?? comment.user.username),
         authorIsAnonymous: displayAsAnonymous,
-        authorIsAiAgent: !displayAsAnonymous && comment.userId === aiAgentUserId,
+        authorIsAiAgent: !displayAsAnonymous && aiAgentUserIds.has(comment.userId),
         authorId: comment.userId,
         authorUsername: displayAsAnonymous ? anonymousCommentIdentity.authorUsername : comment.user.username,
         authorAvatarPath: displayAsAnonymous ? anonymousCommentIdentity.authorAvatarPath : comment.user.avatarPath,
         authorRole: displayAsAnonymous ? anonymousCommentIdentity.authorRole : comment.user.role,
         authorStatus: displayAsAnonymous ? anonymousCommentIdentity.authorStatus : comment.user.status,
+        authorLevel: displayAsAnonymous ? anonymousCommentIdentity.authorLevel : comment.user.level,
         authorIsVip: displayAsAnonymous ? anonymousCommentIdentity.authorIsVip : replyVipState.authorIsVip,
         authorVipLevel: displayAsAnonymous ? anonymousCommentIdentity.authorVipLevel : replyVipState.authorVipLevel,
+        authorLevelBadge: displayAsAnonymous ? anonymousCommentIdentity.authorLevelBadge : null,
         authorVerification: displayAsAnonymous ? anonymousCommentIdentity.authorVerification : mapVerification(comment.user),
         authorDisplayedBadges: displayAsAnonymous ? anonymousCommentIdentity.authorDisplayedBadges : mapDisplayedBadges(comment.user),
+        authorRoleBadge: displayAsAnonymous ? anonymousCommentIdentity.authorRoleBadge : null,
+        authorIdentityTags: displayAsAnonymous ? anonymousCommentIdentity.authorIdentityTags : [],
         isPostAuthor: isVisiblePostAuthor,
         replyToAuthor,
         isPrivate: Boolean(comment.privateRecipientUserId),
@@ -474,16 +520,20 @@ export async function getCommentsByPostId(
         postId,
         author: displayAsAnonymous ? anonymousCommentIdentity.author : getUserDisplayName(comment.user),
         authorIsAnonymous: displayAsAnonymous,
-        authorIsAiAgent: !displayAsAnonymous && comment.userId === aiAgentUserId,
+        authorIsAiAgent: !displayAsAnonymous && aiAgentUserIds.has(comment.userId),
         authorId: comment.userId,
         authorUsername: displayAsAnonymous ? anonymousCommentIdentity.authorUsername : comment.user.username,
         authorAvatarPath: displayAsAnonymous ? anonymousCommentIdentity.authorAvatarPath : comment.user.avatarPath,
         authorRole: displayAsAnonymous ? anonymousCommentIdentity.authorRole : comment.user.role,
         authorStatus: displayAsAnonymous ? anonymousCommentIdentity.authorStatus : comment.user.status,
+        authorLevel: displayAsAnonymous ? anonymousCommentIdentity.authorLevel : comment.user.level,
         authorIsVip: displayAsAnonymous ? anonymousCommentIdentity.authorIsVip : isVipActive(comment.user),
         authorVipLevel: displayAsAnonymous ? anonymousCommentIdentity.authorVipLevel : getVipLevel(comment.user),
+        authorLevelBadge: displayAsAnonymous ? anonymousCommentIdentity.authorLevelBadge : null,
         authorVerification: displayAsAnonymous ? anonymousCommentIdentity.authorVerification : mapVerification(comment.user),
         authorDisplayedBadges: displayAsAnonymous ? anonymousCommentIdentity.authorDisplayedBadges : mapDisplayedBadges(comment.user),
+        authorRoleBadge: displayAsAnonymous ? anonymousCommentIdentity.authorRoleBadge : null,
+        authorIdentityTags: displayAsAnonymous ? anonymousCommentIdentity.authorIdentityTags : [],
         isPostAuthor: isVisiblePostAuthor,
         isPrivate: Boolean(comment.privateRecipientUserId),
         canViewPrivateContent,
@@ -894,6 +944,37 @@ export async function getCommentsByPostId(
       viewMode,
     }
   }
+}
+
+export async function getCommentsByPostId(
+  postId: string,
+  options: GetCommentsOptions = {},
+  viewer?: CommentViewerContext,
+): Promise<SiteCommentListResult> {
+  const normalizedOptions = normalizeCommentOptions(options)
+  const viewerCacheKey = buildCommentViewerCacheKey(viewer)
+  const viewerTags = viewer?.userId ? [getPostViewerCacheTag(viewer.userId)] : []
+
+  return unstable_cache(
+    async () => readCommentsByPostId(postId, normalizedOptions, viewer),
+    [
+      POST_COMMENT_LIST_CACHE_TAG,
+      postId,
+      normalizedOptions.sort,
+      String(normalizedOptions.page),
+      String(normalizedOptions.pageSize),
+      normalizedOptions.viewMode,
+      ...viewerCacheKey,
+    ],
+    {
+      tags: [
+        POST_COMMENT_LIST_CACHE_TAG,
+        getPostCommentListCacheTag(postId),
+        ...viewerTags,
+      ],
+      revalidate: POST_PERSONALIZED_CACHE_REVALIDATE_SECONDS,
+    },
+  )()
 }
 
 export async function getUserReplyCountByPost(postId: string, userId?: number) {

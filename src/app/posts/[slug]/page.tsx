@@ -1,4 +1,5 @@
 import type { Metadata } from "next"
+import Link from "next/link"
 import { MessageCircle } from "lucide-react"
 import { cookies } from "next/headers"
 import Script from "next/script"
@@ -27,9 +28,11 @@ import { BountyPanel, LotteryPanel, PollPanel } from "@/components/post/post-typ
 
 import { SiteHeader } from "@/components/site-header"
 
-import { getAiAgentUserId } from "@/lib/ai-agent"
+import { getAiAgentUserIds } from "@/lib/ai-agent"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Button } from "@/components/ui/rbutton"
 import { getCurrentUser } from "@/lib/auth"
+import { buildLoginHrefWithRedirect } from "@/lib/auth-redirect"
 import { PinScope } from "@/db/types"
 import { checkBoardPermission, getBoardAccessContextByPostId } from "@/lib/board-access"
 import { getBoards } from "@/lib/boards"
@@ -49,6 +52,7 @@ import { getPostTipSummary } from "@/lib/post-tips"
 import { getPostOfflineActionMeta } from "@/lib/post-offline"
 import { getPostAuctionSummary } from "@/lib/post-auctions"
 import { getPurchasedPostAttachmentIds, resolveAttachmentViewerState } from "@/lib/post-attachments"
+import { resolvePostEditWindowMinutes } from "@/lib/post-edit-window"
 import { isPostOpenForReplies, isPublicReadablePostStatus } from "@/lib/post-types"
 
 import { getPurchasedPostBlockBuyerCounts, getPurchasedPostBlockIds } from "@/lib/post-unlock"
@@ -61,8 +65,18 @@ import { toAbsoluteSiteUrl } from "@/lib/site-origin"
 
 import { getZones } from "@/lib/zones"
 import { getCanonicalPostPath } from "@/lib/post-links"
-import { canManageBoard, getAvailablePinScopes, isSiteAdmin as isSiteAdminActor, resolveAdminActorFromSessionUser } from "@/lib/moderator-permissions"
+import { canAdminActorManageBoardWithPermission } from "@/lib/admin-scope-permissions"
+import { getAvailablePinScopes, resolveAdminActorFromSessionUser } from "@/lib/moderator-permissions"
 import { AddonSlotRenderer, AddonSurfaceRenderer } from "@/addons-host"
+import { formatCompactNumber, formatNumber } from "@/lib/formatters"
+
+interface AdminBoardOptionGroup {
+  zone: string
+  items: Array<{
+    value: string
+    label: string
+  }>
+}
 
 function buildUrlSearchParams(
   input?: Record<string, string | string[] | undefined>,
@@ -143,10 +157,10 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
   const currentPage = Math.max(1, Number(readSearchParam(searchParams?.page) ?? "1") || 1)
 
 
-  const [currentUser, settings, aiAgentUserId] = await Promise.all([
+  const [currentUser, settings, aiAgentUserIds] = await Promise.all([
   getCurrentUser(),
   getSiteSettings(),
-  getAiAgentUserId(),
+  getAiAgentUserIds(),
 ])
 
   const sidebarUserPromise = resolveSidebarUser(currentUser, settings)
@@ -173,34 +187,50 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
   const boardAccessContextPromise = getBoardAccessContextByPostId(basePost.id)
   const boardAccessContext = await boardAccessContextPromise
   const adminActor = await adminActorPromise
-  const canManageThisPost = Boolean(adminActor && boardAccessContext && canManageBoard(adminActor, boardAccessContext.board.id, boardAccessContext.board.zoneId))
-  const isSiteAdmin = isSiteAdminActor(adminActor)
+  const canManageThisPost = Boolean(
+    adminActor
+    && boardAccessContext
+    && await canAdminActorManageBoardWithPermission(
+      adminActor,
+      "admin.content.manage",
+      boardAccessContext.board.id,
+      boardAccessContext.board.zoneId,
+    ),
+  )
+  const canManageComments = Boolean(
+    adminActor
+    && boardAccessContext
+    && await canAdminActorManageBoardWithPermission(
+      adminActor,
+      "admin.comments.manage",
+      boardAccessContext.board.id,
+      boardAccessContext.board.zoneId,
+    ),
+  )
   const isPostOwner = currentUser?.id === basePost.authorId
   const isOwnerOrManager = Boolean(isPostOwner || canManageThisPost)
-  const isOwnerOrSiteAdmin = Boolean(isPostOwner || isSiteAdmin)
   const canViewPendingPost = basePost.status === "PENDING" && isOwnerOrManager
   const canViewOfflinePost = basePost.status === "OFFLINE" && isOwnerOrManager
+  const canViewModeratedPost = canViewPendingPost || canViewOfflinePost
 
-  const viewPermission = boardAccessContext ? checkBoardPermission(currentUser, boardAccessContext.settings, "view") : { allowed: true, message: "" }
-  const replyPermission = boardAccessContext ? checkBoardPermission(currentUser, boardAccessContext.settings, "reply") : { allowed: true, message: "" }
+  const viewPermission = boardAccessContext ? checkBoardPermission(currentUser, boardAccessContext.settings, "view", settings.pointName) : { allowed: true, message: "" }
+  const replyPermission = boardAccessContext ? checkBoardPermission(currentUser, boardAccessContext.settings, "reply", settings.pointName) : { allowed: true, message: "" }
   const postViewPermission = checkPostAccessPermission(currentUser, resolvePostAccessRequirements(basePost))
   const mergedViewPermission = mergeAccessPermissions(viewPermission, postViewPermission)
   const canViewPublicPost = isPublicReadablePostStatus(basePost.status)
   const canReplyToPost = isPostOpenForReplies(basePost.status)
   const canViewRestrictedPost = canViewPublicPost && (mergedViewPermission.allowed || isOwnerOrManager)
-  const shouldRenderOfflineNotice = basePost.status === "OFFLINE" && !canViewOfflinePost
+  const canViewPostContent = canViewRestrictedPost || canViewModeratedPost
 
-  if (basePost.status === "PENDING" && !canViewPendingPost) {
-    notFound()
-  }
-
-  if (!isPublicReadablePostStatus(basePost.status) && basePost.status !== "PENDING" && basePost.status !== "OFFLINE" && !isOwnerOrManager) {
+  if (!canViewPublicPost && !canViewModeratedPost) {
     notFound()
   }
 
   const postPageSearchParams = buildUrlSearchParams(searchParams)
+  const postPageQueryString = postPageSearchParams.toString()
+  const postAuthRedirectTarget = `${canonicalPath}${postPageQueryString ? `?${postPageQueryString}` : ""}`
 
-  const userReplyCountPromise = canViewRestrictedPost ? getUserReplyCountByPost(basePost.id, currentUser?.id) : Promise.resolve(0)
+  const userReplyCountPromise = canViewPostContent ? getUserReplyCountByPost(basePost.id, currentUser?.id) : Promise.resolve(0)
   const canViewComments = Boolean(currentUser) || settings.guestCanViewComments
   const canReplyAsAnonymous = Boolean(
     currentUser
@@ -214,20 +244,20 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
     }),
   )
 
-  const purchasedBlockIdsPromise = canViewRestrictedPost ? getPurchasedPostBlockIds(basePost.id, currentUser?.id) : Promise.resolve(new Set<string>())
-  const purchasedAttachmentIdsPromise = canViewRestrictedPost ? getPurchasedPostAttachmentIds(basePost.id, currentUser?.id) : Promise.resolve(new Set<string>())
-  const purchasedBlockBuyerCountsPromise = canViewRestrictedPost ? getPurchasedPostBlockBuyerCounts(basePost.id) : Promise.resolve(new Map<string, number>())
+  const purchasedBlockIdsPromise = canViewPostContent ? getPurchasedPostBlockIds(basePost.id, currentUser?.id) : Promise.resolve(new Set<string>())
+  const purchasedAttachmentIdsPromise = canViewPostContent ? getPurchasedPostAttachmentIds(basePost.id, currentUser?.id) : Promise.resolve(new Set<string>())
+  const purchasedBlockBuyerCountsPromise = canViewPostContent ? getPurchasedPostBlockBuyerCounts(basePost.id) : Promise.resolve(new Map<string, number>())
   const tipSummaryPromise = canViewRestrictedPost ? getPostTipSummary(basePost.id, currentUser?.id) : Promise.resolve(undefined)
-  const redPacketSummaryPromise = canViewRestrictedPost ? getPostRedPacketSummary(basePost.id, currentUser?.id) : Promise.resolve(undefined)
-  const postAuctionSummaryPromise = basePost.type === "AUCTION" && (canViewRestrictedPost || isOwnerOrManager)
-    ? getPostAuctionSummary(basePost.id, currentUser?.id, { isAdmin: isSiteAdmin })
+  const redPacketSummaryPromise = canViewPostContent ? getPostRedPacketSummary(basePost.id, currentUser?.id) : Promise.resolve(undefined)
+  const postAuctionSummaryPromise = basePost.type === "AUCTION" && canViewPostContent
+    ? getPostAuctionSummary(basePost.id, currentUser?.id, { isAdmin: canManageThisPost })
     : Promise.resolve(undefined)
   const postOfflineMetaPromise = currentUser?.id === basePost.authorId ? getPostOfflineActionMeta(basePost.id) : Promise.resolve(null)
   const anonymousMaskIdentityPromise = basePost.isAnonymous ? getAnonymousMaskDisplayIdentity() : Promise.resolve(null)
   const commentResultPromise = canViewComments
     ? getCommentsByPostId(basePost.id, { sort: currentSort, page: currentPage, pageSize: settings.commentPageSize, viewMode: currentCommentView }, {
       userId: currentUser?.id,
-      isAdmin: canManageThisPost,
+      isAdmin: canManageComments,
       postAuthorId: basePost.authorId,
       postIsAnonymous: basePost.isAnonymous,
       commentsVisibleToAuthorOnly: basePost.commentsVisibleToAuthorOnly,
@@ -274,7 +304,7 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
   }
 
   const postWithAuction = postAuctionSummary ? { ...basePost, auction: postAuctionSummary } : basePost
-  const displayPost = canViewRestrictedPost
+  const displayPost = canViewPostContent
     ? { ...postWithAuction, redPacket: redPacketSummary ?? postWithAuction.redPacket, tipping: tipSummary ? {
       enabled: tipSummary.enabled,
       isLoggedIn: tipSummary.isLoggedIn,
@@ -311,7 +341,7 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
     : postWithAuction
   const displayPostWithAiIndicator = {
     ...displayPost,
-    authorIsAiAgent: !displayPost.isAnonymous && displayPost.authorId === aiAgentUserId,
+    authorIsAiAgent: !displayPost.isAnonymous && typeof displayPost.authorId === "number" && aiAgentUserIds.includes(displayPost.authorId),
   }
   const isRestrictedAuthor = displayPostWithAiIndicator.authorStatus === "BANNED" || displayPostWithAiIndicator.authorStatus === "MUTED"
   const currentZone = displayPostWithAiIndicator.boardSlug ? zones.find((zone) => zone.boardSlugs.includes(displayPostWithAiIndicator.boardSlug!)) ?? null : null
@@ -327,6 +357,22 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
     : []
 
   const sidebarUser = await sidebarUserPromise
+
+  const canManageAdminBoard = async (boardSlug: string) => {
+    if (!adminActor) {
+      return false
+    }
+
+    const matchedBoard = boards.find((candidate) => candidate.slug === boardSlug)
+    return matchedBoard
+      ? canAdminActorManageBoardWithPermission(
+          adminActor,
+          "admin.content.manage",
+          matchedBoard.id,
+          matchedBoard.zoneId,
+        )
+      : false
+  }
 
   const groupedBoardOptions = zones
     .map((zone) => ({
@@ -348,22 +394,28 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
       label: board.name,
     }))
 
-  const filteredAdminBoardOptions = adminActor
-    ? groupedBoardOptions
-        .map((group) => ({
-          zone: group.zone,
-          items: group.items.filter((item) => {
-            const matchedBoard = boards.find((candidate) => candidate.slug === item.value)
-            return matchedBoard ? canManageBoard(adminActor, matchedBoard.id, matchedBoard.zoneId) : false
-          }),
-        }))
-        .filter((group) => group.items.length > 0)
-    : groupedBoardOptions
-  const filteredUngroupedBoards = adminActor
-    ? ungroupedBoards.filter((item) => {
-        const matchedBoard = boards.find((candidate) => candidate.slug === item.value)
-        return matchedBoard ? canManageBoard(adminActor, matchedBoard.id, matchedBoard.zoneId) : false
+  const filteredAdminBoardOptions: AdminBoardOptionGroup[] = []
+  for (const group of groupedBoardOptions) {
+    const filteredItems = adminActor
+      ? (await Promise.all(group.items.map(async (item) => ({
+          item,
+          allowed: await canManageAdminBoard(item.value),
+        })))).filter((result) => result.allowed).map((result) => result.item)
+      : group.items
+
+    if (filteredItems.length > 0) {
+      filteredAdminBoardOptions.push({
+        zone: group.zone,
+        items: filteredItems,
       })
+    }
+  }
+
+  const filteredUngroupedBoards = adminActor
+    ? (await Promise.all(ungroupedBoards.map(async (item) => ({
+        item,
+        allowed: await canManageAdminBoard(item.value),
+      })))).filter((result) => result.allowed).map((result) => result.item)
     : ungroupedBoards
   const adminBoardOptions = filteredUngroupedBoards.length > 0
     ? [...filteredAdminBoardOptions, { zone: "未分区节点", items: filteredUngroupedBoards }]
@@ -381,6 +433,9 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
       })
     : []
   const hasAppendices = Boolean(displayPost.appendices && displayPost.appendices.length > 0)
+  const postEditWindowMinutes = boardAccessContext
+    ? resolvePostEditWindowMinutes(settings.postEditableMinutes, boardAccessContext.settings.postEditRules, currentUser)
+    : settings.postEditableMinutes
   const displayAttachments = (displayPost.attachments ?? []).map((attachment) => {
     const replyRequirementSatisfied = attachment.requireReplyUnlock && userReplyCount >= 1
     const viewerState = resolveAttachmentViewerState({
@@ -390,7 +445,7 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
       viewer: currentUser,
       userReplyCount,
       hasPurchasedAccess: purchasedAttachmentIds.has(attachment.id),
-      isOwnerOrAdmin: isOwnerOrSiteAdmin,
+      isOwnerOrAdmin: isOwnerOrManager,
     })
 
     return {
@@ -429,6 +484,7 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
               pathname: canonicalPath,
               searchParams: postPageSearchParams,
               allowedOrigins: [new URL(canonicalUrl).origin],
+              postLinkDisplayMode: settings.postLinkDisplayMode,
             })
           : ""
 
@@ -446,6 +502,7 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
           pathname: canonicalPath,
           searchParams: postPageSearchParams,
           allowedOrigins: [new URL(canonicalUrl).origin],
+          postLinkDisplayMode: settings.postLinkDisplayMode,
         }),
       })),
     ),
@@ -493,15 +550,13 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
               </div>
             ) : null}
 
-            {shouldRenderOfflineNotice ? (
-              <Card>
-                <CardContent className="p-8">
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-5 py-6 text-center text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-200">
-                    当前帖子已被<strong>下线</strong>。
-                  </div>
-                </CardContent>
-              </Card>
-            ) : !canViewRestrictedPost && canViewPublicPost ? (
+            {displayPost.status === "OFFLINE" ? (
+              <div className="rounded-xl border border-slate-300 bg-slate-50 px-5 py-4 text-sm text-slate-700 dark:border-slate-600 dark:bg-slate-900/60 dark:text-slate-100">
+                当前帖子已<strong>下线</strong>，仅作者和管理员可查看。{displayPost.reviewNote ? `下线原因：${displayPost.reviewNote}` : "暂未填写下线原因。"}
+              </div>
+            ) : null}
+
+            {!canViewRestrictedPost && canViewPublicPost ? (
               <AccessDeniedCard title="当前帖子暂不可查看" description="该帖子所在节点、分区或帖子本身设置了浏览门槛，未满足条件的用户无法查看帖子正文与互动内容。" reason={mergedViewPermission.message || "当前没有访问权限"} isLoggedIn={Boolean(currentUser)} redirectTarget={`/posts/${params.slug}`} />
             ) : (
 
@@ -509,7 +564,6 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
               <div className="space-y-0">
                   <PostBodyCopyMenu
                     post={{ id: displayPost.id, slug: displayPost.slug }}
-                    postLinkDisplayMode={settings.postLinkDisplayMode}
                     canReport={Boolean(currentUser && currentUser.id !== displayPostWithAiIndicator.authorId)}
                     reportTargetId={displayPostWithAiIndicator.id}
                     reportLabel={displayPostWithAiIndicator.title}
@@ -568,7 +622,7 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
                           >
                             {(displayPost.contentBlocks ?? []).map((block) => (
                               block.type === "PUBLIC"
-                                ? <MarkdownContent key={block.id} content={block.text} html={normalizedRenderedContentBlockHtmlById.get(block.id)} markdownEmojiMap={settings.markdownEmojiMap} expandImagesWhenImageOnly imageOnly={isImageOnlyMarkdown(block.text, settings.markdownEmojiMap)} collapseLongCodeBlocks />
+                                ? <MarkdownContent key={block.id} content={block.text} html={normalizedRenderedContentBlockHtmlById.get(block.id)} markdownEmojiMap={settings.markdownEmojiMap} expandImagesWhenImageOnly imageDisplayMode={settings.theme.postContentImageMode} imageOnly={isImageOnlyMarkdown(block.text, settings.markdownEmojiMap)} collapseLongCodeBlocks />
 
                                 : (
                                   <RestrictedPostBlock
@@ -576,8 +630,8 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
                                     type={block.type}
                                     postId={displayPost.id}
                                     blockId={block.id}
-                                    text={block.text}
-                                    html={normalizedRenderedContentBlockHtmlById.get(block.id)}
+                                    text={block.visible ? block.text : undefined}
+                                    html={block.visible ? normalizedRenderedContentBlockHtmlById.get(block.id) : undefined}
                                     visible={block.visible}
                                     currentUserId={currentUser?.id}
                                     pointName={settings.pointName}
@@ -587,6 +641,7 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
                                     userReplyCount={userReplyCount}
                                     isOwnerOrAdmin={isOwnerOrManager}
                                     markdownEmojiMap={settings.markdownEmojiMap}
+                                    imageDisplayMode={settings.theme.postContentImageMode}
 
                                   />
                                 )
@@ -639,7 +694,7 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
                     postId={displayPost.id}
                     postSlug={displayPost.slug}
                     createdAt={displayPost.createdAt}
-                    editWindowMinutes={settings.postEditableMinutes}
+                    editWindowMinutes={postEditWindowMinutes}
                     lastAppendedAt={displayPost.lastAppendedAt}
                     appendixCount={displayPost.appendices?.length ?? 0}
                     offlinePrice={postOfflineMeta?.price.amount ?? 0}
@@ -680,7 +735,9 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
                       <div className="flex items-center gap-3">
                         <span className="flex items-center gap-1 text-sm font-normal text-muted-foreground">
                           <MessageCircle className="h-4 w-4" />
-                          {displayPost.stats.comments}
+                          <span className="tabular-nums" title={`${formatNumber(displayPost.stats.comments)} 回复`}>
+                            {formatCompactNumber(displayPost.stats.comments)}
+                          </span>
                         </span>
                         {currentUser && canReplyToPost ? (
                           <CommentReplyToggleButton threadId={displayPost.id} />
@@ -694,9 +751,29 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
                     ) : displayPost.status !== "NORMAL" ? (
                       <p className="text-sm text-muted-foreground">帖子当前不开放公开回复。</p>
                     ) : !currentUser && !canViewComments ? (
-                      <p className="text-sm text-muted-foreground">当前站点已关闭游客查看评论，登录后可查看评论并参与回复讨论。</p>
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-secondary/30 px-4 py-3">
+                        <p className="text-sm text-muted-foreground">当前站点已关闭游客查看评论，登录后可查看评论并参与回复讨论。</p>
+                        <div className="flex items-center gap-2">
+                          <Link href={buildLoginHrefWithRedirect(postAuthRedirectTarget)}>
+                            <Button type="button" size="sm">登录</Button>
+                          </Link>
+                          <Link href={`/register?redirect=${encodeURIComponent(postAuthRedirectTarget)}`}>
+                            <Button type="button" size="sm" variant="outline">注册</Button>
+                          </Link>
+                        </div>
+                      </div>
                     ) : !currentUser ? (
-                      <p className="text-sm text-muted-foreground">登录后可参与回复讨论。</p>
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-secondary/30 px-4 py-3">
+                        <p className="text-sm text-muted-foreground">登录后可参与回复讨论。</p>
+                        <div className="flex items-center gap-2">
+                          <Link href={buildLoginHrefWithRedirect(postAuthRedirectTarget)}>
+                            <Button type="button" size="sm">登录</Button>
+                          </Link>
+                          <Link href={`/register?redirect=${encodeURIComponent(postAuthRedirectTarget)}`}>
+                            <Button type="button" size="sm" variant="outline">注册</Button>
+                          </Link>
+                        </div>
+                      </div>
                     ) : null}
                     {canViewComments && commentResult.total === 0 ? (
                       <p className="text-sm text-muted-foreground">当前还没有回复，欢迎成为第一个参与讨论的人。</p>
@@ -736,9 +813,9 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
                         anonymousReplyEnabled={canReplyAsAnonymous}
                         anonymousReplyDefaultChecked={settings.anonymousPostDefaultReplyAnonymous}
                         anonymousReplySwitchVisible={canReplyAsAnonymous && settings.anonymousPostAllowReplySwitch}
-                        isAdmin={canManageThisPost}
+                        isAdmin={canManageComments}
                         adminRole={adminActor?.role ?? null}
-                        canPinComment={Boolean(currentUser?.id === displayPost.authorId || isSiteAdmin)}
+                        canPinComment={Boolean(currentUser?.id === displayPost.authorId || canManageComments)}
                         markdownEmojiMap={settings.markdownEmojiMap}
                         commentEditWindowMinutes={settings.commentEditableMinutes}
                         initialVisibleReplies={settings.commentInitialVisibleReplies}
@@ -774,4 +851,3 @@ export default async function PostPage(props: PageProps<"/posts/[slug]">) {
     </div>
   )
 }
-

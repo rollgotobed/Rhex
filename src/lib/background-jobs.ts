@@ -40,6 +40,7 @@ export interface BackgroundJobPayloadMap {
     senderId?: number | null
     relatedType: RelatedType
     relatedId: string
+    url?: string | null
     title: string
     content: string
   }
@@ -50,6 +51,7 @@ export interface BackgroundJobPayloadMap {
       senderId?: number | null
       relatedType: RelatedType
       relatedId: string
+      url?: string | null
       title: string
       content: string
     }>
@@ -175,6 +177,12 @@ export interface BackgroundJobPayloadMap {
   }
   "rss-harvest.process-queue-item": {
     queueId: string
+  }
+  "attachments.reference-scan": {
+    scanJobId: string
+  }
+  "attachments.cleanup-orphans": {
+    cleanupJobId: string
   }
   "addon.background-job.run": {
     addonId: string

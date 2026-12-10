@@ -4,6 +4,7 @@ import { getCurrentUser } from "@/lib/auth"
 import { checkBoardPermission } from "@/lib/board-access"
 import { getBoardBySlug, getBoardPosts } from "@/lib/boards"
 import { normalizeTaxonomyPostSort } from "@/lib/forum-taxonomy-sort"
+import { resolveContentVisibleAdminActor } from "@/lib/admin-scope-permissions"
 import { DEFAULT_ALLOWED_POST_TYPES, normalizePostTypes } from "@/lib/post-types"
 import { getSiteSettings } from "@/lib/site-settings"
 
@@ -55,17 +56,24 @@ export const GET = createRouteHandler(async ({ request, routeContext }) => {
     minViewVipLevel: board.minViewVipLevel ?? 0,
     minPostVipLevel: board.minPostVipLevel ?? 0,
     minReplyVipLevel: board.minReplyVipLevel ?? 0,
+    postRequiredVerificationTypeIds: [],
+    postRequiredBadgeIds: [],
+    replyRequiredVerificationTypeIds: [],
+    replyRequiredBadgeIds: [],
     requirePostReview: board.requirePostReview ?? false,
     requireCommentReview: board.requireCommentReview ?? false,
     showInHomeFeed: true,
-  }, "view")
+  }, "view", settings.pointName)
 
   if (!permission.allowed) {
     apiError(403, permission.message || "当前没有访问权限")
   }
 
   const currentSort = parseSort(request)
-  const result = await getBoardPosts(slug, parsePage(request), settings.boardPostPageSize, currentSort)
+  const result = await getBoardPosts(slug, parsePage(request), settings.boardPostPageSize, currentSort, {
+    userId: currentUser?.id ?? null,
+    adminActor: await resolveContentVisibleAdminActor(currentUser),
+  })
 
   return apiSuccess({
     ...result,

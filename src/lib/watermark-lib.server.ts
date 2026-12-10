@@ -1,30 +1,50 @@
 import fs from "fs"
 import path from "path"
 
-import { createCanvas, GlobalFonts, loadImage, type AvifConfig, type SKRSContext2D } from "@napi-rs/canvas"
+import { createCanvas, GlobalFonts, loadImage, type AvifConfig, type Image, type SKRSContext2D } from "@napi-rs/canvas"
 
-import type { ImageWatermarkPosition } from "@/lib/site-settings-app-state"
+import type { ImageWatermarkPosition } from "@/lib/site-settings-app-state.types"
+import { buildUploadStoragePath } from "@/lib/upload-path"
 import {
+  getAvailableWatermarkFontAssets,
   isCenteredWatermark,
   isRightAlignedWatermark,
+  normalizeWatermarkFontFamily,
+  resolveKnownWatermarkFontFamily,
   resolveWatermarkPlacement,
   resolveWatermarkPresentation,
-  WATERMARK_FONT_ALIAS,
+  WATERMARK_BUILTIN_FONT_ASSETS,
+  WATERMARK_FONT_UPLOAD_FOLDER,
   WATERMARK_PREVIEW_HEIGHT,
   WATERMARK_PREVIEW_WIDTH,
   WATERMARK_TEXT_MAX_LINES,
+  type WatermarkFontAsset,
   type WatermarkRenderPresentation,
 } from "@/lib/watermark-lib"
 
 type WatermarkRenderableSettings = {
+  logo?: {
+    enabled: boolean
+    buffer?: Buffer | null
+    margin: number
+    opacity: number
+    position: ImageWatermarkPosition
+    scalePercent: number
+    tiled: boolean
+  }
   color: string
+  fontAssets?: readonly WatermarkFontAsset[]
   fontSize: number
   fontFamily: string
+  logoBuffer?: Buffer | null
+  logoScalePercent: number
   margin: number
   opacity: number
   position: ImageWatermarkPosition
+  textEnabled?: boolean
   text: string
   tiled: boolean
+  uploadLocalPath?: string | null
 }
 
 type WatermarkLineLayout = {
@@ -48,15 +68,19 @@ type PreparedWatermarkLayout = {
   widthCache: Map<string, number>
 }
 
+type PreparedImageWatermarkLayout = {
+  image: Image
+  opacityRatio: number
+  overlayHeight: number
+  overlayWidth: number
+}
+
 type GlobalWatermarkRuntimeState = {
-  __bbsWatermarkFontStatus?: "ready" | "failed"
-  __bbsWatermarkFontWarningLogged?: boolean
+  __bbsWatermarkFontStatusByAlias?: Record<string, "ready" | "failed">
+  __bbsWatermarkFontWarningByAlias?: Record<string, boolean>
 }
 
 const globalForWatermarkRuntime = globalThis as typeof globalThis & GlobalWatermarkRuntimeState
-const WATERMARK_FONT_CANDIDATE_PATHS = [
-  path.join(process.cwd(), "public", "fonts", "zhi-mang-xing.ttf")
-]
 const TOKEN_PATTERN = /[\u3400-\u9fff]|[A-Za-z0-9@#&_.:/+\-]+|\s+|./gu
 const JPEG_QUALITY = 92
 const WEBP_QUALITY = 92
@@ -66,44 +90,88 @@ const AVIF_CONFIG: AvifConfig = {
   speed: 5,
 }
 
-function resolveWatermarkFontPath() {
-  return WATERMARK_FONT_CANDIDATE_PATHS.find((candidatePath) => fs.existsSync(candidatePath)) ?? null
+function getFontStatusByAlias() {
+  globalForWatermarkRuntime.__bbsWatermarkFontStatusByAlias ??= {}
+  return globalForWatermarkRuntime.__bbsWatermarkFontStatusByAlias
 }
 
-function ensureWatermarkFontRegistered() {
-  if (globalForWatermarkRuntime.__bbsWatermarkFontStatus === "ready") {
+function getFontWarningByAlias() {
+  globalForWatermarkRuntime.__bbsWatermarkFontWarningByAlias ??= {}
+  return globalForWatermarkRuntime.__bbsWatermarkFontWarningByAlias
+}
+
+function getPrimaryFontAlias(fontFamily: string) {
+  const normalized = normalizeWatermarkFontFamily(fontFamily)
+  return normalized
+    .split(",")[0]
+    ?.trim()
+    .replace(/^["']+|["']+$/g, "") ?? ""
+}
+
+function isBuiltinWatermarkFontAsset(asset: WatermarkFontAsset) {
+  return WATERMARK_BUILTIN_FONT_ASSETS.some((item) => item.id === asset.id)
+}
+
+function resolveWatermarkFontPath(asset: WatermarkFontAsset, uploadLocalPath: string | null | undefined) {
+  if (isBuiltinWatermarkFontAsset(asset)) {
+    const fontPath = path.join(process.cwd(), "public", "fonts", asset.fileName)
+    return fs.existsSync(fontPath) ? fontPath : null
+  }
+
+  const fontPath = buildUploadStoragePath(uploadLocalPath, WATERMARK_FONT_UPLOAD_FOLDER, asset.fileName)
+  return fs.existsSync(fontPath) ? fontPath : null
+}
+
+function ensureWatermarkFontRegistered(asset: WatermarkFontAsset, uploadLocalPath: string | null | undefined) {
+  const alias = getPrimaryFontAlias(asset.fontFamily)
+
+  if (!alias) {
+    return false
+  }
+
+  const statusByAlias = getFontStatusByAlias()
+  if (statusByAlias[alias] === "ready") {
     return true
   }
 
-  if (globalForWatermarkRuntime.__bbsWatermarkFontStatus === "failed") {
+  if (statusByAlias[alias] === "failed") {
     return false
   }
 
   try {
-    if (!GlobalFonts.has(WATERMARK_FONT_ALIAS)) {
-      const fontPath = resolveWatermarkFontPath()
+    if (!GlobalFonts.has(alias)) {
+      const fontPath = resolveWatermarkFontPath(asset, uploadLocalPath)
       if (!fontPath) {
-        throw new Error(`No watermark font file found in ${WATERMARK_FONT_CANDIDATE_PATHS.join(", ")}`)
+        throw new Error(`No watermark font file found for ${asset.id}`)
       }
 
-      const registered = GlobalFonts.registerFromPath(fontPath, WATERMARK_FONT_ALIAS)
+      const registered = GlobalFonts.registerFromPath(fontPath, alias)
 
       if (!registered) {
-        throw new Error(`Failed to register watermark font from ${fontPath}`)
+        throw new Error(`Failed to register watermark font ${alias} from ${fontPath}`)
       }
     }
 
-    globalForWatermarkRuntime.__bbsWatermarkFontStatus = "ready"
+    statusByAlias[alias] = "ready"
     return true
   } catch (error) {
-    globalForWatermarkRuntime.__bbsWatermarkFontStatus = "failed"
+    statusByAlias[alias] = "failed"
 
-    if (!globalForWatermarkRuntime.__bbsWatermarkFontWarningLogged) {
-      console.warn("[watermark] failed to register custom watermark font, fallback to system fonts", error)
-      globalForWatermarkRuntime.__bbsWatermarkFontWarningLogged = true
+    const warningByAlias = getFontWarningByAlias()
+    if (!warningByAlias[alias]) {
+      console.warn("[watermark] failed to register watermark font, fallback to default fonts", error)
+      warningByAlias[alias] = true
     }
 
     return false
+  }
+}
+
+function ensureConfiguredWatermarkFontsRegistered(settings: WatermarkRenderableSettings) {
+  const assets = getAvailableWatermarkFontAssets(settings.fontAssets ?? [])
+
+  for (const asset of assets) {
+    ensureWatermarkFontRegistered(asset, settings.uploadLocalPath)
   }
 }
 
@@ -507,27 +575,174 @@ function renderTiledWatermark(
 }
 
 function renderWatermarkOnContext(ctx: SKRSContext2D, width: number, height: number, settings: WatermarkRenderableSettings) {
-  ensureWatermarkFontRegistered()
+  ensureConfiguredWatermarkFontsRegistered(settings)
+  const resolvedSettings = {
+    ...settings,
+    fontFamily: resolveKnownWatermarkFontFamily(settings.fontFamily, settings.fontAssets ?? []),
+  }
 
   ctx.save()
   ctx.textBaseline = "top"
   ctx.textAlign = "left"
   ctx.direction = "ltr"
-  const layout = prepareWatermarkLayout(ctx, width, settings)
+  const layout = prepareWatermarkLayout(ctx, width, resolvedSettings)
 
   if (!layout) {
     ctx.restore()
     return false
   }
 
-  if (settings.tiled) {
-    renderTiledWatermark(ctx, width, height, settings, layout)
+  if (resolvedSettings.tiled) {
+    renderTiledWatermark(ctx, width, height, resolvedSettings, layout)
   } else {
-    renderSingleWatermark(ctx, width, height, settings, layout)
+    renderSingleWatermark(ctx, width, height, resolvedSettings, layout)
   }
 
   ctx.restore()
   return true
+}
+
+function resolveImageWatermarkScalePercent(value: number) {
+  const normalized = Number.isFinite(value) ? Math.round(value) : 16
+  return Math.min(60, Math.max(1, normalized))
+}
+
+type LogoWatermarkRenderableSettings = NonNullable<WatermarkRenderableSettings["logo"]>
+
+function resolveLogoWatermarkSettings(settings: WatermarkRenderableSettings): LogoWatermarkRenderableSettings {
+  return settings.logo ?? {
+    enabled: Boolean(settings.logoBuffer),
+    buffer: settings.logoBuffer,
+    margin: settings.margin,
+    opacity: settings.opacity,
+    position: settings.position,
+    scalePercent: settings.logoScalePercent,
+    tiled: settings.tiled,
+  }
+}
+
+async function prepareImageWatermarkLayout(width: number, settings: LogoWatermarkRenderableSettings): Promise<PreparedImageWatermarkLayout | null> {
+  if (!settings.enabled || !settings.buffer || settings.buffer.byteLength === 0) {
+    return null
+  }
+
+  const image = await loadImage(settings.buffer)
+  if (image.width <= 0 || image.height <= 0) {
+    return null
+  }
+
+  const scalePercent = resolveImageWatermarkScalePercent(settings.scalePercent)
+  const targetWidth = Math.max(1, Math.round(width * (scalePercent / 100)))
+  const scaleRatio = targetWidth / image.width
+  const targetHeight = Math.max(1, Math.round(image.height * scaleRatio))
+  const opacityRatio = Math.min(1, Math.max(0, Number.isFinite(settings.opacity) ? settings.opacity / 100 : 0.22))
+
+  return {
+    image,
+    opacityRatio,
+    overlayHeight: targetHeight,
+    overlayWidth: targetWidth,
+  }
+}
+
+function renderSingleImageWatermark(
+  ctx: SKRSContext2D,
+  width: number,
+  height: number,
+  settings: LogoWatermarkRenderableSettings,
+  layout: PreparedImageWatermarkLayout,
+) {
+  const placement = resolveWatermarkPlacement({
+    width,
+    height,
+    overlayWidth: layout.overlayWidth,
+    overlayHeight: layout.overlayHeight,
+    position: settings.position,
+    margin: Math.max(0, Math.round(settings.margin || 0)),
+  })
+
+  ctx.save()
+  ctx.globalAlpha = layout.opacityRatio
+  ctx.drawImage(layout.image, placement.x, placement.y, layout.overlayWidth, layout.overlayHeight)
+  ctx.restore()
+}
+
+function renderTiledImageWatermark(
+  ctx: SKRSContext2D,
+  width: number,
+  height: number,
+  settings: LogoWatermarkRenderableSettings,
+  layout: PreparedImageWatermarkLayout,
+) {
+  const margin = Math.max(0, Math.round(settings.margin || 0))
+  let tileStepX = layout.overlayWidth + Math.max(margin * 2, Math.round(layout.overlayWidth * 0.7))
+  let tileStepY = layout.overlayHeight + Math.max(Math.round(margin * 1.5), Math.round(layout.overlayHeight * 0.8))
+  const diagonal = Math.ceil(Math.hypot(width, height))
+  let tileCanvasSize = diagonal + tileStepX * 2
+  const MAX_TILES = 2500
+  const estimateTileCount = () => {
+    const cols = Math.ceil((tileCanvasSize + tileStepX * 2) / Math.max(1, tileStepX)) + 1
+    const rows = Math.ceil((tileCanvasSize + tileStepY * 2) / Math.max(1, tileStepY)) + 1
+    return cols * rows
+  }
+  const projected = estimateTileCount()
+  if (projected > MAX_TILES) {
+    const scale = Math.sqrt(projected / MAX_TILES)
+    tileStepX = Math.max(1, Math.round(tileStepX * scale))
+    tileStepY = Math.max(1, Math.round(tileStepY * scale))
+    tileCanvasSize = diagonal + tileStepX * 2
+  }
+
+  const phase = resolveTilePhase(settings.position, tileStepX, tileStepY)
+  const rotation = -(Math.PI / 9)
+
+  ctx.save()
+  ctx.globalAlpha = layout.opacityRatio
+  ctx.translate(width / 2, height / 2)
+  ctx.rotate(rotation)
+  ctx.translate(-(tileCanvasSize / 2), -(tileCanvasSize / 2))
+
+  let drawn = 0
+  for (let rowIndex = 0, tileY = -tileStepY - phase.y; tileY <= tileCanvasSize + tileStepY; tileY += tileStepY, rowIndex += 1) {
+    const rowOffset = rowIndex % 2 === 0 ? 0 : Math.round(tileStepX / 2)
+
+    for (let tileX = -tileStepX - phase.x + rowOffset; tileX <= tileCanvasSize + tileStepX; tileX += tileStepX) {
+      if (drawn >= MAX_TILES) {
+        ctx.restore()
+        return
+      }
+
+      ctx.drawImage(layout.image, tileX, tileY, layout.overlayWidth, layout.overlayHeight)
+      drawn += 1
+    }
+  }
+
+  ctx.restore()
+}
+
+async function renderImageWatermarkOnContext(ctx: SKRSContext2D, width: number, height: number, settings: LogoWatermarkRenderableSettings) {
+  const layout = await prepareImageWatermarkLayout(width, settings)
+
+  if (!layout) {
+    return false
+  }
+
+  if (settings.tiled) {
+    renderTiledImageWatermark(ctx, width, height, settings, layout)
+  } else {
+    renderSingleImageWatermark(ctx, width, height, settings, layout)
+  }
+
+  return true
+}
+
+async function renderConfiguredWatermarkOnContext(ctx: SKRSContext2D, width: number, height: number, settings: WatermarkRenderableSettings) {
+  const logoSettings = resolveLogoWatermarkSettings(settings)
+  const imageRendered = await renderImageWatermarkOnContext(ctx, width, height, logoSettings)
+  const textRendered = (settings.textEnabled ?? true) && settings.text.trim()
+    ? renderWatermarkOnContext(ctx, width, height, settings)
+    : false
+  return imageRendered || textRendered
 }
 
 type WatermarkCanvasMimeType = "image/jpeg" | "image/png" | "image/webp" | "image/avif"
@@ -555,7 +770,7 @@ export async function applyTextWatermarkToBuffer(params: {
   const ctx = canvas.getContext("2d")
 
   ctx.drawImage(image, 0, 0, image.width, image.height)
-  const rendered = renderWatermarkOnContext(ctx, image.width, image.height, params.settings)
+  const rendered = await renderConfiguredWatermarkOnContext(ctx, image.width, image.height, params.settings)
 
   if (!rendered) {
     return params.buffer
@@ -583,7 +798,7 @@ export async function createWatermarkPreviewImageBuffer(settings: WatermarkRende
   drawPreviewBackground(ctx, WATERMARK_PREVIEW_WIDTH, WATERMARK_PREVIEW_HEIGHT)
 
   if (settings.enabled) {
-    renderWatermarkOnContext(ctx, WATERMARK_PREVIEW_WIDTH, WATERMARK_PREVIEW_HEIGHT, settings)
+    await renderConfiguredWatermarkOnContext(ctx, WATERMARK_PREVIEW_WIDTH, WATERMARK_PREVIEW_HEIGHT, settings)
   }
 
   return canvas.encode("png")

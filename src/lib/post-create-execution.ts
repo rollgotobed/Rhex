@@ -7,13 +7,11 @@ import { executeAddonActionHook } from "@/addons-host/runtime/hooks"
 import "@/lib/ai/capabilities/bridge"
 import { triggerAiMention } from "@/lib/ai/mention-trigger"
 import { apiError } from "@/lib/api-route"
-import { revalidateContentListCaches } from "@/lib/content-list-cache"
+import { revalidateApprovedPostMutation } from "@/lib/content-mutation-revalidation"
 import { enqueueNewPostFollowNotifications } from "@/lib/follow-notifications"
-import { revalidateHomeSidebarStatsCache } from "@/lib/home-sidebar-stats"
 import { enqueueEvaluateUserLevelProgress } from "@/lib/level-system"
 import { logRouteWriteSuccess } from "@/lib/route-metadata"
 import { recordApprovedPostTaskEvent } from "@/lib/task-center-service"
-import { expireTaxonomyCacheImmediately } from "@/lib/taxonomy-cache"
 import { createPostFlow, type PostCreateStatusMode } from "@/lib/post-create-service"
 import { revalidateUserSurfaceCache } from "@/lib/user-surface"
 import { getCurrentUserRecord } from "@/db/current-user"
@@ -98,11 +96,15 @@ export async function executePostCreation(body: unknown, options: ExecutePostCre
     })
   }
 
-  revalidateUserSurfaceCache(result.author.id)
   if (!result.shouldPending) {
-    revalidateContentListCaches()
-    revalidateHomeSidebarStatsCache()
-    expireTaxonomyCacheImmediately()
+    revalidateApprovedPostMutation({
+      postId: result.post.id,
+      postSlug: result.post.slug,
+      boardSlug: result.boardSlug,
+      zoneSlug: result.zoneSlug,
+      authorId: result.author.id,
+      affectedTagSlugs: result.affectedTagSlugs,
+    })
     void recordApprovedPostTaskEvent({
       type: "APPROVED_POST",
       userId: result.author.id,
@@ -112,6 +114,9 @@ export async function executePostCreation(body: unknown, options: ExecutePostCre
     }).catch((error) => {
       console.warn("[post-create-execution] failed to record task progress", error)
     })
+  }
+  if (result.shouldPending) {
+    revalidateUserSurfaceCache(result.author.id)
   }
 
   void enqueueEvaluateUserLevelProgress(result.author.id, { notifyOnUpgrade: true })

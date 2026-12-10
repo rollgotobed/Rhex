@@ -6,6 +6,7 @@ import {
   findRssTipSupportersByIds,
   findRssTipUserPoints,
   listRssEntryTipSupportAggregates,
+  lockRssTipSender,
   runRssInteractionTransaction,
 } from "@/db/rss-interaction-queries"
 import { apiError } from "@/lib/api-route"
@@ -195,6 +196,8 @@ export async function tipRssEntry(input: {
   const { start, end } = getBusinessDayRange()
 
   const result = await runRssInteractionTransaction(async (tx) => {
+    await lockRssTipSender(tx, input.senderId)
+
     const [entry, sender] = await Promise.all([
       findRssEntryForInteraction(input.entryId, tx),
       findRssTipSender(input.senderId, tx),
@@ -203,11 +206,6 @@ export async function tipRssEntry(input: {
 
     if (!sender) {
       apiError(404, "用户不存在")
-    }
-
-    const requiredAmount = Math.max(input.amount, Math.abs(prepared.finalDelta))
-    if (sender.points < requiredAmount) {
-      apiError(400, `${settings.pointName}不足，无法完成打赏`)
     }
 
     const [usedDailyCount, usedEntryCount] = await Promise.all([

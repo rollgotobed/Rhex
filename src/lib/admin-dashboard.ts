@@ -1,4 +1,4 @@
-import { BoardStatus, CommentStatus, PostStatus, UserRole } from "@/db/types"
+import { BoardStatus, CommentStatus, PostStatus } from "@/db/types"
 
 import { getAdminDashboardRawData, getAdminStructureRawData } from "@/db/admin-dashboard-queries"
 import type { StructureModeratorItem } from "@/lib/admin-structure-management"
@@ -10,7 +10,9 @@ import {
   canEditZoneSettings,
   type AdminActor,
 } from "@/lib/moderator-permissions"
+import { canAdmin, type AdminPermissionGrantInput } from "@/lib/admin-permission-policy"
 import { getPostStatusLabel, getPostTypeLabel } from "@/lib/post-types"
+import { normalizePostEditWindowRules, type PostEditWindowRule } from "@/lib/post-edit-window"
 import { getUserDisplayName } from "@/lib/user-display"
 
 export interface AdminDashboardData {
@@ -31,6 +33,8 @@ export interface AdminDashboardData {
     pendingVerificationCount: number
     pendingFriendLinkCount: number
     pendingRssSourceApplicationCount: number
+    pendingOAuthClientCount: number
+    pendingPaymentApplicationCount: number
     pendingAdOrderCount: number
     activeUserCount7d: number
     mutedUserCount: number
@@ -113,6 +117,11 @@ export interface AdminStructureData {
     minViewVipLevel: number
     minPostVipLevel: number
     minReplyVipLevel: number
+    postRequiredVerificationTypeIds: string[]
+    postRequiredBadgeIds: string[]
+    replyRequiredVerificationTypeIds: string[]
+    replyRequiredBadgeIds: string[]
+    postEditRules: PostEditWindowRule[]
     requirePostReview: boolean
     requireCommentReview: boolean
     postListDisplayMode: string | null
@@ -162,6 +171,18 @@ export interface AdminStructureData {
     minViewVipLevel: number | null
     minPostVipLevel: number | null
     minReplyVipLevel: number | null
+    postIdentityGateInherit: boolean
+    replyIdentityGateInherit: boolean
+    postRequiredVerificationTypeIds: string[]
+    postRequiredBadgeIds: string[]
+    replyRequiredVerificationTypeIds: string[]
+    replyRequiredBadgeIds: string[]
+    effectivePostRequiredVerificationTypeIds: string[]
+    effectivePostRequiredBadgeIds: string[]
+    effectiveReplyRequiredVerificationTypeIds: string[]
+    effectiveReplyRequiredBadgeIds: string[]
+    postEditRules: PostEditWindowRule[] | null
+    effectivePostEditRules: PostEditWindowRule[]
     requirePostReview: boolean | null
     requireCommentReview: boolean | null
     postListDisplayMode: string | null
@@ -176,6 +197,18 @@ export interface AdminStructureData {
     canDeleteZone: boolean
     canDeleteBoard: boolean
   }
+  verificationTypes: Array<{
+    id: string
+    name: string
+    slug: string
+    status: boolean
+  }>
+  badges: Array<{
+    id: string
+    name: string
+    code: string
+    status: boolean
+  }>
   boardApplications: Array<{
     id: string
     applicantId: number
@@ -282,7 +315,11 @@ export function mapAdminDashboardData(data: AdminDashboardRawData): AdminDashboa
   }
 }
 
-export function mapAdminStructureData(data: AdminStructureRawData, actor: AdminActor): AdminStructureData {
+export function mapAdminStructureData(
+  data: AdminStructureRawData,
+  actor: AdminActor,
+  options: { isFounder?: boolean; grants?: Iterable<AdminPermissionGrantInput> } = {},
+): AdminStructureData {
   const boardsByZoneId = new Map<string, Array<(typeof data.boards)[number]>>()
   for (const board of data.boards) {
     if (!board.zoneId) {
@@ -333,6 +370,11 @@ export function mapAdminStructureData(data: AdminStructureRawData, actor: AdminA
         minViewVipLevel: settings.minViewVipLevel,
         minPostVipLevel: settings.minPostVipLevel,
         minReplyVipLevel: settings.minReplyVipLevel,
+        postRequiredVerificationTypeIds: settings.postRequiredVerificationTypeIds,
+        postRequiredBadgeIds: settings.postRequiredBadgeIds,
+        replyRequiredVerificationTypeIds: settings.replyRequiredVerificationTypeIds,
+        replyRequiredBadgeIds: settings.replyRequiredBadgeIds,
+        postEditRules: normalizePostEditWindowRules(zone.postEditRulesJson),
         requirePostReview: settings.requirePostReview,
         requireCommentReview: settings.requireCommentReview,
         postListDisplayMode: zone.postListDisplayMode ?? null,
@@ -387,6 +429,18 @@ export function mapAdminStructureData(data: AdminStructureRawData, actor: AdminA
         minViewVipLevel: board.minViewVipLevel ?? null,
         minPostVipLevel: board.minPostVipLevel ?? null,
         minReplyVipLevel: board.minReplyVipLevel ?? null,
+        postIdentityGateInherit: board.postIdentityGateInherit,
+        replyIdentityGateInherit: board.replyIdentityGateInherit,
+        postRequiredVerificationTypeIds: board.postRequiredVerificationTypeIds,
+        postRequiredBadgeIds: board.postRequiredBadgeIds,
+        replyRequiredVerificationTypeIds: board.replyRequiredVerificationTypeIds,
+        replyRequiredBadgeIds: board.replyRequiredBadgeIds,
+        effectivePostRequiredVerificationTypeIds: settings.postRequiredVerificationTypeIds,
+        effectivePostRequiredBadgeIds: settings.postRequiredBadgeIds,
+        effectiveReplyRequiredVerificationTypeIds: settings.replyRequiredVerificationTypeIds,
+        effectiveReplyRequiredBadgeIds: settings.replyRequiredBadgeIds,
+        postEditRules: board.postEditRulesJson == null ? null : normalizePostEditWindowRules(board.postEditRulesJson),
+        effectivePostEditRules: settings.postEditRules ?? [],
         requirePostReview: board.requirePostReview ?? null,
         requireCommentReview: board.requireCommentReview ?? null,
         postListDisplayMode: board.postListDisplayMode ?? null,
@@ -397,11 +451,23 @@ export function mapAdminStructureData(data: AdminStructureRawData, actor: AdminA
       }
     }),
     permissions: {
-      canCreateZone: actor.role === UserRole.ADMIN,
-      canCreateBoard: actor.role === UserRole.ADMIN,
-      canDeleteZone: actor.role === UserRole.ADMIN,
-      canDeleteBoard: actor.role === UserRole.ADMIN,
+      canCreateZone: canAdmin(actor, "admin.structure.create", { isFounder: options.isFounder, grants: options.grants }),
+      canCreateBoard: canAdmin(actor, "admin.structure.create", { isFounder: options.isFounder, grants: options.grants }),
+      canDeleteZone: canAdmin(actor, "admin.structure.delete", { isFounder: options.isFounder, grants: options.grants }),
+      canDeleteBoard: canAdmin(actor, "admin.structure.delete", { isFounder: options.isFounder, grants: options.grants }),
     },
+    verificationTypes: data.verificationTypes.map((item) => ({
+      id: item.id,
+      name: item.name,
+      slug: item.slug,
+      status: item.status,
+    })),
+    badges: data.badges.map((item) => ({
+      id: item.id,
+      name: item.name,
+      code: item.code,
+      status: item.status,
+    })),
     boardApplications: [],
     canReviewBoardApplications: false,
   }

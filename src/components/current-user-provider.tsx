@@ -4,19 +4,25 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 
 import { InboxRealtimeProvider } from "@/components/inbox-realtime-provider"
 import type { SiteSettingsData } from "@/lib/site-settings.types"
+import type { PublicUserDisplayedBadge, PublicUserRoleBadge } from "@/lib/user-presentation"
 import type { UserSurfaceSnapshot } from "@/lib/user-surface"
 
 export interface CurrentUserClient {
   id: number
+  publicUid?: string | null
   username: string
   nickname: string | null
+  displayName?: string | null
   avatarPath: string | null
   role: string
+  roleBadge?: PublicUserRoleBadge | null
   status: string
   level: number
+  levelBadgeLevel?: number | null
   levelName: string | null
   levelColor: string | null
   levelIcon: string | null
+  displayedBadges?: PublicUserDisplayedBadge[]
   points: number
   vipLevel: number | null
   vipExpiresAt: string | null
@@ -25,6 +31,9 @@ export interface CurrentUserClient {
 interface CurrentUserPayload {
   user: CurrentUserClient | null
   surface: UserSurfaceSnapshot | null
+  features?: {
+    homeAutoCheckIn?: boolean
+  }
 }
 
 interface ApiSuccessPayload<T> {
@@ -79,6 +88,9 @@ function normalizePayload(payload: unknown): CurrentUserPayload {
   return {
     user: record.user ?? null,
     surface: record.surface ?? null,
+    features: record.features && typeof record.features === "object"
+      ? record.features
+      : undefined,
   }
 }
 
@@ -113,7 +125,31 @@ export function CurrentUserProvider({ children }: { children: React.ReactNode })
   }, [setCurrentUserPayload])
 
   useEffect(() => {
-    void refresh()
+    queueMicrotask(() => {
+      void refresh()
+    })
+  }, [refresh])
+
+  useEffect(() => {
+    function handlePageShow(event: PageTransitionEvent) {
+      if (event.persisted) {
+        void refresh()
+      }
+    }
+
+    function handleVisibilityChange() {
+      if (document.visibilityState === "visible") {
+        void refresh()
+      }
+    }
+
+    window.addEventListener("pageshow", handlePageShow)
+    document.addEventListener("visibilitychange", handleVisibilityChange)
+
+    return () => {
+      window.removeEventListener("pageshow", handlePageShow)
+      document.removeEventListener("visibilitychange", handleVisibilityChange)
+    }
   }, [refresh])
 
   const value = useMemo<CurrentUserContextValue>(() => ({
@@ -126,17 +162,31 @@ export function CurrentUserProvider({ children }: { children: React.ReactNode })
   return <CurrentUserContext.Provider value={value}>{children}</CurrentUserContext.Provider>
 }
 
-export function CurrentUserInboxProvider({ children, messageEnabled = true, messagePromptAudioPath }: { children: React.ReactNode; messageEnabled?: boolean; messagePromptAudioPath?: string }) {
+export function CurrentUserInboxProvider({
+  children,
+  messageEnabled = true,
+  messagePromptAudioPath,
+  messageRealtimeEnabled = true,
+  messageRealtimeHeartbeatSeconds,
+}: {
+  children: React.ReactNode
+  messageEnabled?: boolean
+  messagePromptAudioPath?: string
+  messageRealtimeEnabled?: boolean
+  messageRealtimeHeartbeatSeconds?: number
+}) {
   const { user, surface } = useCurrentUser()
 
   return (
     <InboxRealtimeProvider
-      key={`${user?.id ?? "guest"}:${surface?.unreadMessageCount ?? 0}:${surface?.unreadNotificationCount ?? 0}`}
+      key={user?.id ?? "guest"}
       currentUserId={user?.id ?? null}
       initialUnreadMessageCount={messageEnabled ? surface?.unreadMessageCount ?? 0 : 0}
       initialUnreadNotificationCount={surface?.unreadNotificationCount ?? 0}
       messageEnabled={messageEnabled}
       messagePromptAudioPath={messagePromptAudioPath}
+      messageRealtimeEnabled={messageRealtimeEnabled}
+      messageRealtimeHeartbeatSeconds={messageRealtimeHeartbeatSeconds}
     >
       {children}
     </InboxRealtimeProvider>

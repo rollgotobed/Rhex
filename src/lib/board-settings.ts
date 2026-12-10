@@ -1,7 +1,24 @@
 import type { Board, Zone } from "@/db/types"
 
 import { normalizePostTypes, type LocalPostType } from "@/lib/post-types"
+import {
+  normalizePostEditWindowRules,
+  resolvePostEditWindowMinutes,
+  type PostEditWindowRule,
+} from "@/lib/post-edit-window"
 import { isVipActive } from "@/lib/vip-status"
+
+function normalizeStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+
+  return Array.from(new Set(
+    value
+      .map((item) => typeof item === "string" ? item.trim() : "")
+      .filter(Boolean),
+  ))
+}
 
 export interface EffectiveBoardSettings {
   postPointDelta: number
@@ -24,6 +41,11 @@ export interface EffectiveBoardSettings {
   minViewVipLevel: number
   minPostVipLevel: number
   minReplyVipLevel: number
+  postRequiredVerificationTypeIds: string[]
+  postRequiredBadgeIds: string[]
+  replyRequiredVerificationTypeIds: string[]
+  replyRequiredBadgeIds: string[]
+  postEditRules?: PostEditWindowRule[]
   showInHomeFeed: boolean
   moderatorsCanWithdrawBoardTreasury?: boolean
 }
@@ -46,9 +68,21 @@ export function resolveBoardSettings(zone?: Partial<Zone> | null, board?: Partia
     minPostLevel?: number | null
     minReplyPoints?: number | null
     minReplyLevel?: number | null
+    postRequiredVerificationTypeIds?: string[] | null
+    postRequiredBadgeIds?: string[] | null
+    replyRequiredVerificationTypeIds?: string[] | null
+    replyRequiredBadgeIds?: string[] | null
+    postEditRulesJson?: unknown
   }) | null | undefined
   const boardConfig = board as (Partial<Board> & {
     configJson?: unknown
+    postIdentityGateInherit?: boolean | null
+    replyIdentityGateInherit?: boolean | null
+    postRequiredVerificationTypeIds?: string[] | null
+    postRequiredBadgeIds?: string[] | null
+    replyRequiredVerificationTypeIds?: string[] | null
+    replyRequiredBadgeIds?: string[] | null
+    postEditRulesJson?: unknown
   }) | null | undefined
   const configJson = boardConfig?.configJson
   const boardTreasury = configJson && typeof configJson === "object" && !Array.isArray(configJson)
@@ -78,6 +112,11 @@ export function resolveBoardSettings(zone?: Partial<Zone> | null, board?: Partia
     minViewVipLevel: board?.minViewVipLevel ?? zone?.minViewVipLevel ?? 0,
     minPostVipLevel: board?.minPostVipLevel ?? zone?.minPostVipLevel ?? 0,
     minReplyVipLevel: board?.minReplyVipLevel ?? zone?.minReplyVipLevel ?? 0,
+    postRequiredVerificationTypeIds: normalizeStringList(boardConfig?.postIdentityGateInherit === true ? zoneAdvanced?.postRequiredVerificationTypeIds : boardConfig?.postRequiredVerificationTypeIds ?? zoneAdvanced?.postRequiredVerificationTypeIds),
+    postRequiredBadgeIds: normalizeStringList(boardConfig?.postIdentityGateInherit === true ? zoneAdvanced?.postRequiredBadgeIds : boardConfig?.postRequiredBadgeIds ?? zoneAdvanced?.postRequiredBadgeIds),
+    replyRequiredVerificationTypeIds: normalizeStringList(boardConfig?.replyIdentityGateInherit === true ? zoneAdvanced?.replyRequiredVerificationTypeIds : boardConfig?.replyRequiredVerificationTypeIds ?? zoneAdvanced?.replyRequiredVerificationTypeIds),
+    replyRequiredBadgeIds: normalizeStringList(boardConfig?.replyIdentityGateInherit === true ? zoneAdvanced?.replyRequiredBadgeIds : boardConfig?.replyRequiredBadgeIds ?? zoneAdvanced?.replyRequiredBadgeIds),
+    postEditRules: normalizePostEditWindowRules(boardConfig?.postEditRulesJson ?? zoneAdvanced?.postEditRulesJson),
     showInHomeFeed: board?.showInHomeFeed ?? zone?.showInHomeFeed ?? true,
     moderatorsCanWithdrawBoardTreasury: Boolean(
       boardTreasury
@@ -95,13 +134,19 @@ type BoardPermissionUser = {
   vipLevel?: number | null
   vipExpiresAt?: Date | string | null
   role?: "USER" | "MODERATOR" | "ADMIN" | null
+  grantedBadgeIds?: string[] | null
+  approvedVerificationTypeIds?: string[] | null
+}
+
+function resolvePointName(pointName?: string | null) {
+  return typeof pointName === "string" && pointName.trim() ? pointName.trim() : "积分"
 }
 
 function isStaffUser(user: Pick<BoardPermissionUser, "role"> | null) {
   return user?.role === "ADMIN" || user?.role === "MODERATOR"
 }
 
-export function canUserAccess(user: BoardPermissionUser | null, settings: EffectiveBoardSettings, action: "view" | "post" | "reply") {
+export function canUserAccess(user: BoardPermissionUser | null, settings: EffectiveBoardSettings, action: "view" | "post" | "reply", pointName?: string | null) {
   if (action === "post" && !settings.allowUserPost && !isStaffUser(user)) {
     return { allowed: false, message: "当前仅管理员和版主可发帖" }
   }
@@ -114,6 +159,7 @@ export function canUserAccess(user: BoardPermissionUser | null, settings: Effect
   const minLevel = action === "view" ? settings.minViewLevel : action === "post" ? settings.minPostLevel : settings.minReplyLevel
   const minVipLevel = action === "view" ? settings.minViewVipLevel : action === "post" ? settings.minPostVipLevel : settings.minReplyVipLevel
   const currentVipLevel = isVipActive(user) ? (user?.vipLevel ?? 0) : 0
+  const normalizedPointName = resolvePointName(pointName)
 
   if (minVipLevel > 0 && currentVipLevel < minVipLevel) {
 
@@ -121,7 +167,7 @@ export function canUserAccess(user: BoardPermissionUser | null, settings: Effect
   }
 
   if ((user?.points ?? 0) < minPoints) {
-    return { allowed: false, message: `当前需要至少 ${minPoints} 点` }
+    return { allowed: false, message: `当前需要至少 ${minPoints} ${normalizedPointName}` }
   }
 
 
@@ -129,7 +175,36 @@ export function canUserAccess(user: BoardPermissionUser | null, settings: Effect
     return { allowed: false, message: `当前需要至少 Lv.${minLevel}` }
   }
 
+  if (!isStaffUser(user) && (action === "post" || action === "reply")) {
+    const requiredVerificationTypeIds = action === "post" ? settings.postRequiredVerificationTypeIds : settings.replyRequiredVerificationTypeIds
+    const requiredBadgeIds = action === "post" ? settings.postRequiredBadgeIds : settings.replyRequiredBadgeIds
+    const hasIdentityGate = requiredVerificationTypeIds.length > 0 || requiredBadgeIds.length > 0
+
+    if (hasIdentityGate) {
+      const userVerificationTypeIds = new Set(user?.approvedVerificationTypeIds ?? [])
+      const userBadgeIds = new Set(user?.grantedBadgeIds ?? [])
+      const hasRequiredVerification = requiredVerificationTypeIds.some((id) => userVerificationTypeIds.has(id))
+      const hasRequiredBadge = requiredBadgeIds.some((id) => userBadgeIds.has(id))
+
+      if (!hasRequiredVerification && !hasRequiredBadge) {
+        return { allowed: false, message: action === "post" ? "当前需要指定认证或勋章才可发帖" : "当前需要指定认证或勋章才可回复" }
+      }
+    }
+  }
+
   return { allowed: true, message: "" }
+}
+
+export function resolveBoardPostEditWindowMinutes(
+  settings: Pick<EffectiveBoardSettings, "postEditRules">,
+  defaultEditableMinutes: number,
+  user?: BoardPermissionUser | null,
+) {
+  return resolvePostEditWindowMinutes(defaultEditableMinutes, settings.postEditRules ?? [], user ? {
+    ...user,
+    grantedBadgeIds: user.grantedBadgeIds ?? [],
+    approvedVerificationTypeIds: user.approvedVerificationTypeIds ?? [],
+  } : null)
 }
 
 export function canUserOfflineComment(

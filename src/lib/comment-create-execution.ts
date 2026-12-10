@@ -5,10 +5,9 @@ import { triggerAiMention } from "@/lib/ai/mention-trigger"
 import { apiError } from "@/lib/api-route"
 import { createCommentFlow } from "@/lib/comment-create-service"
 import { buildCommentCreationNotifications } from "@/lib/comment-notifications"
-import { revalidateContentListCaches } from "@/lib/content-list-cache"
+import { revalidateApprovedCommentMutation } from "@/lib/content-mutation-revalidation"
 import { enqueuePostFollowCommentNotifications } from "@/lib/follow-notifications"
 import { handleCommentCreateSideEffects } from "@/lib/interaction-side-effects"
-import { revalidateHomeSidebarStatsCache } from "@/lib/home-sidebar-stats"
 import { enqueueEvaluateUserLevelProgress } from "@/lib/level-system"
 import { enqueueNotifications } from "@/lib/notification-writes"
 import { logRequestSucceeded } from "@/lib/request-log"
@@ -105,10 +104,16 @@ export async function executeCommentCreation(body: unknown, options: ExecuteComm
     })
   }
 
-  revalidateUserSurfaceCache(author.id)
-  if (!result.reviewRequired) {
-    revalidateContentListCaches()
-    revalidateHomeSidebarStatsCache()
+  if (result.reviewRequired) {
+    revalidateUserSurfaceCache(author.id)
+  } else {
+    revalidateApprovedCommentMutation({
+      postId: result.postId,
+      postSlug: result.postSlug,
+      boardSlug: result.boardSlug,
+      zoneSlug: result.zoneSlug,
+      authorId: author.id,
+    })
     void recordApprovedCommentTaskEvent({
       type: "APPROVED_COMMENT",
       userId: author.id,

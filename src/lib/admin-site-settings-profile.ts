@@ -5,14 +5,16 @@ import {
 } from "@/db/site-settings-write-queries"
 import { apiError, readOptionalNumberField, readOptionalStringField, type JsonObject } from "@/lib/api-route"
 import { finalizeSiteSettingsUpdate, type SiteSettingsRecord } from "@/lib/admin-site-settings-shared"
+import { mergeEditorToolbarSettings, resolveEditorToolbarSettings } from "@/lib/editor-toolbar-settings"
 import { normalizeMarkdownEmojiItems, serializeMarkdownEmojiItems } from "@/lib/markdown-emoji"
 import { normalizePostListLoadMode } from "@/lib/post-list-load-mode"
 import { normalizePostListDisplayMode } from "@/lib/post-list-display"
-import { mergeFooterCopyrightSettings, mergeHomeFeedPostListLoadSettings, mergeHomeSidebarAnnouncementSettings, mergeLeftSidebarDisplaySettings, mergeLeftSidebarHomeSettings, mergePostPageSizeSettings, mergePostSlugGenerationSettings, mergeSiteBrandingSettings, mergeThemeCustomizationSettings, mergeUserProfileDisplaySettings, normalizeLeftSidebarDisplayMode, normalizeLeftSidebarHomeSettings, normalizePostSlugGenerationMode, resolveFooterCopyrightSettings, resolveHomeFeedPostListLoadSettings, resolveHomeSidebarAnnouncementSettings, resolveLeftSidebarDisplaySettings, resolveLeftSidebarHomeSettings, resolvePostPageSizeSettings, resolvePostSlugGenerationSettings, resolveSiteBrandingSettings, resolveThemeCustomizationSettingsFromAppState, resolveUserProfileDisplaySettings } from "@/lib/site-settings-app-state"
+import { mergeFooterCopyrightSettings, mergeHomeFeedPostListLoadSettings, mergeHomeSidebarAnnouncementSettings, mergeLeftSidebarDisplaySettings, mergeLeftSidebarHomeSettings, mergeLeftSidebarNavigationSettings, mergePostPageSizeSettings, mergePostSlugGenerationSettings, mergeSiteBrandingSettings, mergeThemeCustomizationSettings, mergeUserProfileDisplaySettings, normalizeLeftSidebarDisplayMode, normalizeLeftSidebarHomeSettings, normalizeLeftSidebarNavigationMode, normalizePostSlugGenerationMode, resolveFooterCopyrightSettings, resolveHomeFeedPostListLoadSettings, resolveHomeSidebarAnnouncementSettings, resolveLeftSidebarDisplaySettings, resolveLeftSidebarHomeSettings, resolveLeftSidebarNavigationSettings, resolvePostPageSizeSettings, resolvePostSlugGenerationSettings, resolveSiteBrandingSettings, resolveThemeCustomizationSettingsFromAppState, resolveUserProfileDisplaySettings } from "@/lib/site-settings-app-state"
 import { mergeTopHeaderAppLinks, normalizeHeaderAppIconName, normalizeSiteHeaderAppLinks } from "@/lib/site-header-app-links"
 import { mergeSiteSearchSettings, resolveSiteSearchSettings } from "@/lib/site-search-settings"
 import { normalizeFooterLinks } from "@/lib/shared/config-parsers"
 import { resolveThemeCustomizationSettings } from "@/lib/theme"
+import { normalizePostEditableMinutes } from "@/lib/post-edit-window"
 
 export async function updateProfileSiteSettingsSection(existing: SiteSettingsRecord, body: JsonObject, section: string) {
   if (section === "site-profile") {
@@ -47,11 +49,19 @@ export async function updateProfileSiteSettingsSection(existing: SiteSettingsRec
     const userProfileIpLocationEnabled = body.userProfileIpLocationEnabled === undefined
       ? existingUserProfileDisplaySettings.ipLocationEnabled
       : Boolean(body.userProfileIpLocationEnabled)
+    const userProfileIntroductionEnabled = body.userProfileIntroductionEnabled === undefined
+      ? existingUserProfileDisplaySettings.introductionEnabled
+      : Boolean(body.userProfileIntroductionEnabled)
     const existingLeftSidebarDisplaySettings = resolveLeftSidebarDisplaySettings({
       appStateJson: existing.appStateJson,
       modeFallback: "DEFAULT",
     })
     const leftSidebarDisplayMode = normalizeLeftSidebarDisplayMode(body.leftSidebarDisplayMode, existingLeftSidebarDisplaySettings.mode)
+    const existingLeftSidebarNavigationSettings = resolveLeftSidebarNavigationSettings({
+      appStateJson: existing.appStateJson,
+      modeFallback: "DEFAULT",
+    })
+    const leftSidebarNavigationMode = normalizeLeftSidebarNavigationMode(body.leftSidebarNavigationMode, existingLeftSidebarNavigationSettings.mode)
     const existingLeftSidebarHomeSettings = resolveLeftSidebarHomeSettings({
       appStateJson: existing.appStateJson,
     })
@@ -63,7 +73,7 @@ export async function updateProfileSiteSettingsSection(existing: SiteSettingsRec
       loadModeFallback: normalizePostListLoadMode(undefined),
     })
     const homeFeedPostListLoadMode = normalizePostListLoadMode(body.homeFeedPostListLoadMode, existingHomeFeedPostListLoadSettings.loadMode)
-    const postEditableMinutes = Math.max(0, readOptionalNumberField(body, "postEditableMinutes") ?? 10)
+    const postEditableMinutes = normalizePostEditableMinutes(readOptionalNumberField(body, "postEditableMinutes"), 10)
     const commentEditableMinutes = Math.max(0, readOptionalNumberField(body, "commentEditableMinutes") ?? 5)
     const existingSearchSettings = resolveSiteSearchSettings(existing.appStateJson)
     const searchEnabled = body.searchEnabled === undefined ? existingSearchSettings.enabled : Boolean(body.searchEnabled)
@@ -130,7 +140,11 @@ export async function updateProfileSiteSettingsSection(existing: SiteSettingsRec
       mode: leftSidebarDisplayMode,
     })
 
-    const appStateWithLeftSidebarHome = mergeLeftSidebarHomeSettings(appStateWithLeftSidebarDisplay, leftSidebarHomeSettings)
+    const appStateWithLeftSidebarNavigation = mergeLeftSidebarNavigationSettings(appStateWithLeftSidebarDisplay, {
+      mode: leftSidebarNavigationMode,
+    })
+
+    const appStateWithLeftSidebarHome = mergeLeftSidebarHomeSettings(appStateWithLeftSidebarNavigation, leftSidebarHomeSettings)
 
     const appStateWithPostSlugGeneration = mergePostSlugGenerationSettings(appStateWithLeftSidebarHome, {
       mode: postSlugGenerationMode,
@@ -146,6 +160,7 @@ export async function updateProfileSiteSettingsSection(existing: SiteSettingsRec
 
     const appStateWithUserProfileDisplay = mergeUserProfileDisplaySettings(appStateWithThemeDefaults, {
       ipLocationEnabled: userProfileIpLocationEnabled,
+      introductionEnabled: userProfileIntroductionEnabled,
     })
 
     const appStateJson = mergeFooterCopyrightSettings(appStateWithUserProfileDisplay, {
@@ -211,6 +226,25 @@ export async function updateProfileSiteSettingsSection(existing: SiteSettingsRec
     return finalizeSiteSettingsUpdate({
       settings,
       message: "页脚导航已保存",
+    })
+  }
+
+  if (section === "site-editor-toolbar") {
+    const currentSettings = resolveEditorToolbarSettings({
+      appStateJson: existing.appStateJson,
+    })
+    const appStateJson = mergeEditorToolbarSettings(
+      existing.appStateJson,
+      body.editorToolbar ?? currentSettings,
+    )
+    const settings = await updateSiteSettingsRecord(existing.id, {
+      appStateJson,
+    })
+
+    return finalizeSiteSettingsUpdate({
+      settings,
+      message: "编辑器工具栏已保存",
+      revalidatePaths: ["/write", "/admin"],
     })
   }
 

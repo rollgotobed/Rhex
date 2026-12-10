@@ -59,7 +59,15 @@ export const POST = createAdminRouteHandler(async ({ request, adminUser }) => {
 
     const preparedFile = await prepareUploadedFile(file, {
       folder: MARKDOWN_EMOJI_UPLOAD_FOLDER,
+      maxFileSizeBytes: maxSizeBytes,
       settings,
+      request,
+      actor: {
+        id: adminUser.id,
+        username: adminUser.username,
+        role: adminUser.role,
+        kind: "admin",
+      },
     })
 
     if (!isAllowedUploadMimeType(preparedFile.detectedMime, MARKDOWN_EMOJI_UPLOAD_IMAGE_EXTENSIONS)) {
@@ -102,4 +110,5 @@ export const POST = createAdminRouteHandler(async ({ request, adminUser }) => {
   errorMessage: "上传 Markdown 表情失败",
   logPrefix: "[api/admin/site-settings/markdown-emoji/upload:POST] unexpected error",
   unauthorizedMessage: "无权操作",
+  permission: "admin.siteSettings.manage",
 })

@@ -1,5 +1,3 @@
-import { revalidatePath } from "next/cache"
-
 import type {
   AddonAdminDetailData,
   AddonAdminItem,
@@ -10,6 +8,7 @@ import {
   clearAddonsRuntimeCache,
   loadAddonsRuntimeFresh,
 } from "@/addons-host/runtime/loader"
+import { revalidateAddonRuntimeCaches } from "@/addons-host/runtime/cache-invalidation"
 import {
   buildAddonRelationCatalog,
   collectDependentAddonIssues,
@@ -20,10 +19,13 @@ import {
   addonMayUseBackgroundJobs,
   cleanupAddonBackgroundJobs,
 } from "@/addons-host/runtime/background-jobs"
+import {
+  deleteAddonState,
+  writeAddonStateSnapshot,
+} from "@/addons-host/runtime/state"
 import type { AddonStateRecord, LoadedAddonRuntime } from "@/addons-host/types"
 import {
   createAddonLifecycleLog,
-  deleteAddonRegistryRecord,
   listAddonLifecycleLogs,
   listAddonRegistryRecords,
   upsertAddonRegistryRecord,
@@ -32,6 +34,17 @@ import { deleteAddonConfigValues } from "@/addons-host/runtime/config"
 import { deleteAddonDataStore } from "@/addons-host/runtime/data"
 import { deleteAddonSecretValues } from "@/addons-host/runtime/secrets"
 import { executeAddonActionHook } from "@/addons-host/runtime/hooks"
+import { assertAddonTrustedCodeExecutionAcknowledged } from "@/addons-host/runtime/permissions"
+import { ensureAdminActorPermission } from "@/lib/admin-scope-permissions"
+import { requireSiteAdminActor } from "@/lib/moderator-permissions"
+
+async function ensureCanManageAddons() {
+  await ensureAdminActorPermission(
+    await requireSiteAdminActor(),
+    "admin.addons.manage",
+    "无权管理插件",
+  )
+}
 
 
 function buildAddonStateLabel(addon: LoadedAddonRuntime): AddonAdminItem["stateLabel"] {
@@ -147,7 +160,7 @@ async function persistAddonState(
     lastErrorMessage: nextState.lastErrorMessage ?? addon.loadError ?? null,
   }
 
-  const registryRecord = await upsertAddonRegistryRecord({
+  await upsertAddonRegistryRecord({
     addonId: addon.manifest.id,
     name: addon.manifest.name,
     version: addon.manifest.version,
@@ -168,7 +181,9 @@ async function persistAddonState(
     lastErrorMessage: normalizedState.lastErrorMessage ?? null,
   })
 
-  if (registryRecord && log) {
+  await writeAddonStateSnapshot(addon.manifest.id, normalizedState)
+
+  if (log) {
     await createAddonLifecycleLog({
       addonId: addon.manifest.id,
       action: log.action,
@@ -205,7 +220,7 @@ async function syncAddonRegistryStateSnapshot(): Promise<SyncedAddonRegistrySnap
       await deleteAddonConfigValues(staleAddonId)
       await deleteAddonDataStore(staleAddonId)
       await deleteAddonSecretValues(staleAddonId)
-      await deleteAddonRegistryRecord(staleAddonId)
+      await deleteAddonState(staleAddonId)
     }
   }
 
@@ -246,6 +261,8 @@ async function clearRecoveredAddonErrors() {
 }
 
 export async function getAddonsAdminData(): Promise<AddonsAdminData> {
+  await ensureCanManageAddons()
+
   const { addons, storageMode } = await syncAddonRegistryStateSnapshot()
   const items = addons.map(mapAddonAdminItem)
 
@@ -262,12 +279,16 @@ export async function getAddonsAdminData(): Promise<AddonsAdminData> {
 }
 
 export async function getAddonAdminItem(addonId: string) {
+  await ensureCanManageAddons()
+
   const { addons } = await syncAddonRegistryStateSnapshot()
   const addon = addons.find((item) => item.manifest.id === addonId) ?? null
   return addon ? mapAddonAdminItem(addon) : null
 }
 
 export async function getAddonAdminDetailData(addonId: string): Promise<AddonAdminDetailData | null> {
+  await ensureCanManageAddons()
+
   const [{ addons, storageMode }, lifecycleLogs] = await Promise.all([
     syncAddonRegistryStateSnapshot(),
     listAddonLifecycleLogs(addonId, 20),
@@ -301,30 +322,9 @@ export async function getAddonAdminDetailData(addonId: string): Promise<AddonAdm
   }
 }
 
-function revalidateAddonManagementPaths(addonId: string) {
-  safeRevalidatePath("/admin/addons")
-  safeRevalidatePath("/addons")
-  if (addonId) {
-    safeRevalidatePath(`/admin/addons/${addonId}`)
-    safeRevalidatePath(`/addons/${addonId}`)
-  }
-}
-
-function refreshAddonRuntime(addonId: string) {
+function refreshAddonRuntime(addonId?: string | null) {
   clearAddonsRuntimeCache()
-  revalidateAddonManagementPaths(addonId)
-}
-
-function safeRevalidatePath(targetPath: string, type?: "page" | "layout") {
-  try {
-    if (type) {
-      revalidatePath(targetPath, type)
-    } else {
-      revalidatePath(targetPath)
-    }
-  } catch {
-    // Ignore when called outside a Next.js request context, e.g. CLI scripts.
-  }
+  revalidateAddonRuntimeCaches(addonId)
 }
 
 function buildAddonRelationSnapshot(addons: LoadedAddonRuntime[]) {
@@ -338,10 +338,11 @@ function buildAddonRelationSnapshot(addons: LoadedAddonRuntime[]) {
 }
 
 export async function runAddonManagementAction(action: AddonManagementAction, addonId?: string | null) {
+  await ensureCanManageAddons()
+
   if (action === "sync") {
-    clearAddonsRuntimeCache()
+    refreshAddonRuntime(addonId?.trim() || "")
     const count = await syncAddonRegistryState()
-    revalidateAddonManagementPaths(addonId?.trim() || "")
     return {
       data: await getAddonsAdminData(),
       message: `已同步 ${count} 个插件目录`,
@@ -349,12 +350,9 @@ export async function runAddonManagementAction(action: AddonManagementAction, ad
   }
 
   if (action === "clear-cache") {
+    clearAddonsRuntimeCache()
     const result = await clearRecoveredAddonErrors()
-    revalidateAddonManagementPaths(addonId?.trim() || "")
-    // 额外刷掉 Next.js Full Route Cache：插件 slot（如 layout.body.end / home.right.top）
-    // 分布在根 layout 和各页面，这里用 layout 级 revalidate 一次性清理所有被 SSR 缓存的页面，
-    // 让下一个请求重新走 SSR 并拉到最新的插件渲染结果（仍需插件代码已重载）。
-    safeRevalidatePath("/", "layout")
+    refreshAddonRuntime(addonId?.trim() || "")
     return {
       data: await getAddonsAdminData(),
       message:
@@ -381,6 +379,10 @@ export async function runAddonManagementAction(action: AddonManagementAction, ad
 
   switch (action) {
     case "enable": {
+      // Enabling evaluates server-side addon code in the host process. Fail
+      // before persisting state so the admin UI never reports a false success.
+      assertAddonTrustedCodeExecutionAcknowledged(addon.manifest.id)
+
       relationCatalog.set(addon.manifest.id, {
         manifest: addon.manifest,
         enabled: true,
@@ -405,6 +407,14 @@ export async function runAddonManagementAction(action: AddonManagementAction, ad
       if (relationCheck.blockingIssues.length > 0) {
         throw new Error(relationCheck.blockingIssues.join("；"))
       }
+
+      await executeAddonActionHook("addon.enabled.before", {
+        addonId: resolvedAddonId,
+        version: addon.manifest.version,
+      }, {
+        throwOnError: true,
+        pathname: `/__addons/enable/${resolvedAddonId}`,
+      })
 
       await persistAddonState(addon, {
         ...ensuredState,
@@ -435,6 +445,14 @@ export async function runAddonManagementAction(action: AddonManagementAction, ad
       if (dependentAddonIssues.length > 0) {
         throw new Error(dependentAddonIssues.join("；"))
       }
+
+      await executeAddonActionHook("addon.disabled.before", {
+        addonId: resolvedAddonId,
+        version: addon.manifest.version,
+      }, {
+        throwOnError: true,
+        pathname: `/__addons/disable/${resolvedAddonId}`,
+      })
 
       await persistAddonState(addon, {
         ...ensuredState,

@@ -5,8 +5,9 @@ import { AdminModuleSearch } from "@/components/admin/admin-module-search"
 import { AdminShell } from "@/components/admin/admin-shell"
 import type { ReactNode, ComponentType } from "react"
 
-import { requireAdminUser } from "@/lib/admin"
+import { getAdminActorPermissionState } from "@/lib/admin-page-auth"
 import { getHostAppBySlug } from "@/lib/apps"
+import type { AdminManagementTier, AdminPermissionKey } from "@/lib/admin-permission-policy"
 
 import { getGobangAppConfig, getSelfServeAdsAppConfig, getYinYangContractAppConfig } from "@/lib/app-config"
 import { AiReplyAdminPage } from "@/components/admin/ai-reply-admin-page"
@@ -27,7 +28,7 @@ type AppPageRenderResult = {
   content: ReactNode
 }
 
-type AppPageRenderer = () => Promise<AppPageRenderResult>
+type AppPageRenderer = (searchParams: Awaited<PageProps<"/admin/apps/[app]">["searchParams"]>) => Promise<AppPageRenderResult>
 
 function renderConfigPage(
   AppAdminComponent: ComponentType<ConfigAdminComponentProps>,
@@ -41,6 +42,9 @@ function renderConfigPage(
 
 function renderAdminAppShell(params: {
   adminName: string
+  adminRole: "ADMIN" | "MODERATOR"
+  adminTier: AdminManagementTier
+  effectivePermissions: AdminPermissionKey[]
   appName: string
   appDescription?: string
   content: ReactNode
@@ -49,11 +53,14 @@ function renderAdminAppShell(params: {
     <AdminShell
       currentKey="apps"
       adminName={params.adminName}
+      adminRole={params.adminRole}
+      adminTier={params.adminTier}
+      effectivePermissions={params.effectivePermissions}
       headerDescription={params.appDescription ?? `${params.appName} 的后台配置与管理入口。`}
       headerSearch={<AdminModuleSearch className="w-full" />}
       breadcrumbs={[
         { label: "后台控制台", href: "/admin" },
-        { label: "应用中心", href: "/admin/apps" },
+        { label: "内置应用", href: "/admin/apps" },
         { label: params.appName },
       ]}
     >
@@ -76,11 +83,19 @@ export async function generateMetadata(props: PageProps<"/admin/apps/[app]">): P
 }
 
 export default async function AdminAppPage(props: PageProps<"/admin/apps/[app]">) {
-  const params = await props.params
-  const admin = await requireAdminUser()
-  if (!admin) {
+  const [params, searchParams] = await Promise.all([props.params, props.searchParams])
+  if (params.app === "oauth-server") {
+    redirect("/admin/settings/oauth/clients")
+  }
+
+  const auth = await getAdminActorPermissionState("admin.apps.manage")
+  if (!auth.actor) {
     redirect(`/login?redirect=/admin/apps/${params.app}`)
   }
+  if (!auth.authorized) {
+    redirect("/admin")
+  }
+  const { actor: admin, tier: adminTier } = auth
 
   const app = getHostAppBySlug(params.app)
   if (!app) {
@@ -116,10 +131,13 @@ export default async function AdminAppPage(props: PageProps<"/admin/apps/[app]">
     notFound()
   }
 
-  const { content } = await renderAppPage()
+  const { content } = await renderAppPage(searchParams)
 
   return renderAdminAppShell({
     adminName: admin.nickname ?? admin.username,
+    adminRole: admin.role,
+    adminTier,
+    effectivePermissions: auth.effectivePermissions,
     appName: app.name,
     appDescription: app.description,
     content,

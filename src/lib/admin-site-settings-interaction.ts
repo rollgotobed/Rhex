@@ -7,6 +7,7 @@ import {
   mergeAnonymousPostSettings,
   mergeBoardTreasurySettings,
   mergeCommentAccessSettings,
+  mergeForumAccessSettings,
   mergeHomeHotFeedSettings,
   mergeInteractionGateSettings,
   mergeMentionRecommendationSettings,
@@ -18,6 +19,7 @@ import {
   resolveAnonymousPostSettings,
   resolveBoardTreasurySettings,
   resolveCommentAccessSettings,
+  resolveForumAccessSettings,
   resolveHomeHotFeedSettings,
   normalizeMentionRecommendationUsernames,
   resolvePostContentLengthSettings,
@@ -29,6 +31,7 @@ import {
 import { normalizeHeatColors, normalizeHeatThresholds, normalizeTippingAmounts } from "@/lib/shared/normalizers"
 import { parseNonNegativeSafeInteger } from "@/lib/shared/safe-integer"
 import { getDefaultTippingGiftItemsFromAmounts, normalizeTippingGiftItems } from "@/lib/tipping-gifts"
+import { normalizePostEditableMinutes } from "@/lib/post-edit-window"
 
 export async function updateInteractionSiteSettingsSection(existing: SiteSettingsRecord, body: JsonObject, section: string) {
   if (section === "site-interaction") {
@@ -47,8 +50,15 @@ export async function updateInteractionSiteSettingsSection(existing: SiteSetting
       ),
     )
     const commentLoadMode = normalizeCommentLoadMode(body.commentLoadMode, existingCommentAccessSettings.loadMode)
+    const existingForumAccessSettings = resolveForumAccessSettings({
+      appStateJson: existing.appStateJson,
+      requireLoginToBrowseFallback: false,
+    })
+    const forumRequireLoginToBrowse = body.forumRequireLoginToBrowse === undefined
+      ? existingForumAccessSettings.requireLoginToBrowse
+      : Boolean(body.forumRequireLoginToBrowse)
     const mentionDefaultUsernames = normalizeMentionRecommendationUsernames(body.mentionDefaultUsernames)
-    const postEditableMinutes = Math.max(0, readOptionalNumberField(body, "postEditableMinutes") ?? existing.postEditableMinutes)
+    const postEditableMinutes = normalizePostEditableMinutes(readOptionalNumberField(body, "postEditableMinutes"), existing.postEditableMinutes)
     const commentEditableMinutes = Math.max(0, readOptionalNumberField(body, "commentEditableMinutes") ?? existing.commentEditableMinutes)
     const godCommentAutoLikeThreshold = Math.max(1, readOptionalNumberField(body, "godCommentAutoLikeThreshold") ?? existing.godCommentAutoLikeThreshold)
     const existingAnonymousPostSettings = resolveAnonymousPostSettings({
@@ -76,7 +86,9 @@ export async function updateInteractionSiteSettingsSection(existing: SiteSetting
       ? existingAnonymousPostSettings.defaultReplyAnonymous
       : Boolean(body.anonymousPostDefaultReplyAnonymous)
     const postCreateRequireEmailVerified = Boolean(body.postCreateRequireEmailVerified)
+    const postCreateRequirePhoneVerified = Boolean(body.postCreateRequirePhoneVerified)
     const commentCreateRequireEmailVerified = Boolean(body.commentCreateRequireEmailVerified)
+    const commentCreateRequirePhoneVerified = Boolean(body.commentCreateRequirePhoneVerified)
     const postCreateMinRegisteredMinutes = Math.max(0, readOptionalNumberField(body, "postCreateMinRegisteredMinutes") ?? 0)
     const commentCreateMinRegisteredMinutes = Math.max(0, readOptionalNumberField(body, "commentCreateMinRegisteredMinutes") ?? 0)
     const existingPostPageSizeSettings = resolvePostPageSizeSettings({
@@ -212,7 +224,10 @@ export async function updateInteractionSiteSettingsSection(existing: SiteSetting
       initialVisibleReplies: commentInitialVisibleReplies,
       loadMode: commentLoadMode,
     })
-    const appStateWithMentionRecommendations = mergeMentionRecommendationSettings(appStateWithCommentAccess, {
+    const appStateWithForumAccess = mergeForumAccessSettings(appStateWithCommentAccess, {
+      requireLoginToBrowse: forumRequireLoginToBrowse,
+    })
+    const appStateWithMentionRecommendations = mergeMentionRecommendationSettings(appStateWithForumAccess, {
       defaultUsernames: mentionDefaultUsernames,
     })
     const appStateWithAnonymousPost = mergeAnonymousPostSettings(appStateWithMentionRecommendations, {
@@ -228,16 +243,18 @@ export async function updateInteractionSiteSettingsSection(existing: SiteSetting
       version: 1,
       actions: {
         POST_CREATE: {
-          enabled: postCreateRequireEmailVerified || postCreateMinRegisteredMinutes > 0,
+          enabled: postCreateRequireEmailVerified || postCreateRequirePhoneVerified || postCreateMinRegisteredMinutes > 0,
           conditions: [
             ...(postCreateRequireEmailVerified ? [{ type: "EMAIL_VERIFIED", enabled: true } as const] : []),
+            ...(postCreateRequirePhoneVerified ? [{ type: "PHONE_VERIFIED", enabled: true } as const] : []),
             ...(postCreateMinRegisteredMinutes > 0 ? [{ type: "REGISTERED_MINUTES", value: postCreateMinRegisteredMinutes } as const] : []),
           ],
         },
         COMMENT_CREATE: {
-          enabled: commentCreateRequireEmailVerified || commentCreateMinRegisteredMinutes > 0,
+          enabled: commentCreateRequireEmailVerified || commentCreateRequirePhoneVerified || commentCreateMinRegisteredMinutes > 0,
           conditions: [
             ...(commentCreateRequireEmailVerified ? [{ type: "EMAIL_VERIFIED", enabled: true } as const] : []),
+            ...(commentCreateRequirePhoneVerified ? [{ type: "PHONE_VERIFIED", enabled: true } as const] : []),
             ...(commentCreateMinRegisteredMinutes > 0 ? [{ type: "REGISTERED_MINUTES", value: commentCreateMinRegisteredMinutes } as const] : []),
           ],
         },

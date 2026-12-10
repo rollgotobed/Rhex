@@ -13,8 +13,13 @@ import { normalizeUploadProvider } from "@/lib/upload-provider"
 import { buildUploadStoragePath } from "@/lib/upload-path"
 import { getPrimaryUploadExtensionForMimeType, getUploadMimeType } from "@/lib/upload-rules"
 import { applyTextWatermarkToBuffer } from "@/lib/watermark-lib.server"
-import { saveWithAddonUploadProvider } from "@/lib/addon-upload-providers"
+import {
+  saveWithAddonUploadProvider,
+  transformWithAddonUploadProviders,
+} from "@/lib/addon-upload-providers"
 import type { AddonUploadActor } from "@/addons-host/upload-types"
+import { resolveWatermarkLogoBuffer } from "@/lib/watermark-logo.server"
+import { resolveS3UploadBody } from "@/lib/s3-upload-body"
 
 export interface SavedUploadFile {
   fileName: string
@@ -38,11 +43,33 @@ export interface SaveUploadedFileOptions {
   actor?: AddonUploadActor | null
 }
 
+export interface PrepareUploadedFileOptions extends SaveUploadedFileOptions {
+  folder?: string
+  maxFileSizeBytes?: number
+  settings?: WatermarkUploadSettings
+}
+
 type UploadSettings = Awaited<ReturnType<typeof getServerSiteSettings>>
 type ImageWatermarkConfig = Pick<
   UploadSettings,
   "imageWatermarkEnabled"
+  | "imageWatermarkTextEnabled"
   | "imageWatermarkText"
+  | "imageWatermarkTextPosition"
+  | "imageWatermarkTextTiled"
+  | "imageWatermarkTextOpacity"
+  | "imageWatermarkTextFontSize"
+  | "imageWatermarkTextFontFamily"
+  | "imageWatermarkFontAssets"
+  | "imageWatermarkTextMargin"
+  | "imageWatermarkTextColor"
+  | "imageWatermarkLogoEnabled"
+  | "imageWatermarkLogoPath"
+  | "imageWatermarkLogoPosition"
+  | "imageWatermarkLogoTiled"
+  | "imageWatermarkLogoOpacity"
+  | "imageWatermarkLogoMargin"
+  | "imageWatermarkLogoScalePercent"
   | "imageWatermarkPosition"
   | "imageWatermarkTiled"
   | "imageWatermarkOpacity"
@@ -53,7 +80,7 @@ type ImageWatermarkConfig = Pick<
 >
 type WatermarkUploadSettings = ImageWatermarkConfig & Pick<
   UploadSettings,
-  never
+  "uploadLocalPath"
 >
 
 const IMAGE_MIME_TYPES = new Set([
@@ -115,7 +142,10 @@ function shouldApplyImageWatermark(params: {
 }) {
   return Boolean(
     params.settings?.imageWatermarkEnabled
-    && params.settings.imageWatermarkText.trim()
+    && (
+      (params.settings.imageWatermarkTextEnabled && params.settings.imageWatermarkText.trim())
+      || (params.settings.imageWatermarkLogoEnabled && params.settings.imageWatermarkLogoPath.trim())
+    )
     && params.folder
     && WATERMARK_APPLICABLE_FOLDERS.has(params.folder)
     && isWatermarkSupportedMimeType(params.detectedMime),
@@ -155,14 +185,30 @@ async function applyImageWatermarkToBuffer(params: {
       buffer: params.buffer,
       mimeType: params.detectedMime,
       settings: {
-        color: params.settings!.imageWatermarkColor,
-        fontSize: params.settings!.imageWatermarkFontSize,
-        fontFamily: params.settings!.imageWatermarkFontFamily,
-        margin: params.settings!.imageWatermarkMargin,
-        opacity: params.settings!.imageWatermarkOpacity,
-        position: params.settings!.imageWatermarkPosition,
+        color: params.settings!.imageWatermarkTextColor,
+        fontAssets: params.settings!.imageWatermarkFontAssets,
+        fontSize: params.settings!.imageWatermarkTextFontSize,
+        fontFamily: params.settings!.imageWatermarkTextFontFamily,
+        logo: {
+          enabled: params.settings!.imageWatermarkLogoEnabled,
+          buffer: await resolveWatermarkLogoBuffer({
+            logoPath: params.settings!.imageWatermarkLogoPath,
+            uploadLocalPath: params.settings!.uploadLocalPath,
+          }),
+          margin: params.settings!.imageWatermarkLogoMargin,
+          opacity: params.settings!.imageWatermarkLogoOpacity,
+          position: params.settings!.imageWatermarkLogoPosition,
+          scalePercent: params.settings!.imageWatermarkLogoScalePercent,
+          tiled: params.settings!.imageWatermarkLogoTiled,
+        },
+        logoScalePercent: params.settings!.imageWatermarkLogoScalePercent,
+        margin: params.settings!.imageWatermarkTextMargin,
+        opacity: params.settings!.imageWatermarkTextOpacity,
+        position: params.settings!.imageWatermarkTextPosition,
         text: params.settings!.imageWatermarkText,
-        tiled: params.settings!.imageWatermarkTiled,
+        textEnabled: params.settings!.imageWatermarkTextEnabled,
+        tiled: params.settings!.imageWatermarkTextTiled,
+        uploadLocalPath: params.settings!.uploadLocalPath,
       },
     })
   } catch (error) {
@@ -208,10 +254,25 @@ async function computeFileHash(file: File) {
 /**
  * 单次读取整文件，复用同一块 Buffer 完成哈希计算、类型检测和后续写盘。
  */
-export async function prepareUploadedFile(file: File, options?: {
-  folder?: string
-  settings?: WatermarkUploadSettings
-}): Promise<PreparedUploadFile> {
+function prepareImageBuffer(buffer: Buffer): PreparedUploadFile {
+  const detectedMime = detectMimeTypeFromBytes(buffer.subarray(0, 12)) ?? detectSvgMimeType(buffer)
+
+  if (!detectedMime || !IMAGE_MIME_TYPES.has(detectedMime)) {
+    throw new Error("图片处理插件返回了不受支持的图片格式")
+  }
+
+  return {
+    buffer,
+    fileHash: createHash("sha256").update(buffer).digest("hex"),
+    detectedMime,
+    fileSize: buffer.byteLength,
+  }
+}
+
+export async function prepareUploadedFile(
+  file: File,
+  options?: PrepareUploadedFileOptions,
+): Promise<PreparedUploadFile> {
   const sourceBuffer = await readFileStreamToBuffer(file)
   const detectedMime = detectMimeTypeFromBytes(sourceBuffer.subarray(0, 12)) ?? detectSvgMimeType(sourceBuffer)
 
@@ -226,11 +287,28 @@ export async function prepareUploadedFile(file: File, options?: {
     settings: options?.settings,
   })
 
+  const preparedFile = prepareImageBuffer(buffer)
+  const transformedFile = await transformWithAddonUploadProviders({
+    request: options?.request,
+    actor: options?.actor,
+    file,
+    preparedFile,
+    folder: options?.folder || "avatars",
+    normalizeTransformedFile: ({ buffer: transformedBuffer }) => (
+      prepareImageBuffer(Buffer.from(transformedBuffer))
+    ),
+  })
+
+  if (
+    options?.maxFileSizeBytes
+    && transformedFile.fileSize > options.maxFileSizeBytes
+  ) {
+    throw new Error("图片处理后的文件大小超过站点上传限制")
+  }
+
   return {
-    buffer,
-    fileHash: createHash("sha256").update(buffer).digest("hex"),
-    detectedMime,
-    fileSize: buffer.byteLength,
+    ...transformedFile,
+    buffer: transformedFile.buffer ? Buffer.from(transformedFile.buffer) : null,
   }
 }
 
@@ -276,7 +354,18 @@ async function saveToLocal(
   }
 }
 
-export async function prepareBinaryUploadedFile(file: File): Promise<PreparedUploadFile> {
+export async function prepareBinaryUploadedFile(
+  file: File,
+  options?: PrepareUploadedFileOptions,
+): Promise<PreparedUploadFile> {
+  const headerBuffer = Buffer.from(await file.slice(0, 4096).arrayBuffer())
+  const detectedImageMime = detectMimeTypeFromBytes(headerBuffer.subarray(0, 12))
+    ?? detectSvgMimeType(headerBuffer)
+
+  if (detectedImageMime && IMAGE_MIME_TYPES.has(detectedImageMime)) {
+    return prepareUploadedFile(file, options)
+  }
+
   return {
     buffer: null,
     fileHash: await computeFileHash(file),
@@ -353,10 +442,12 @@ async function saveToOss(
   const objectKey = resolveS3ObjectKey(folder, fileName)
   const client = createS3Client(settings)
 
+  const uploadBody = await resolveS3UploadBody(file, preparedFile.buffer)
+
   await client.send(new PutObjectCommand({
     Bucket: settings.uploadOssBucket ?? undefined,
     Key: objectKey,
-    Body: preparedFile.buffer ?? createNodeReadableFromFile(file),
+    Body: uploadBody,
     ContentType: preparedFile.detectedMime,
     ContentLength: preparedFile.fileSize,
     CacheControl: "public, max-age=31536000, immutable",

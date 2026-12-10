@@ -290,6 +290,7 @@ enum BadgeRuleType {
   CURRENT_CHECK_IN_STREAK
   MAX_CHECK_IN_STREAK
   VIP_LEVEL
+  VERIFICATION_TYPE
 }
 
 enum BadgeRuleOperator {
@@ -445,11 +446,34 @@ enum PaymentFulfillmentStatus {
   FAILED
 }
 
+enum PaymentApplicationStatus {
+  PENDING
+  ACTIVE
+  REJECTED
+  DISABLED
+}
+
+enum PaymentTransactionStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+  REFUNDED
+}
+
 enum AddonRegistryState {
   ENABLED
   DISABLED
   UNINSTALLED
   ERROR
+}
+
+enum OAuthClientStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  DISABLED
 }
 
 model User {
@@ -468,6 +492,7 @@ model User {
   role                             UserRole                       @default(USER)
   status                           UserStatus                     @default(ACTIVE)
   statusExpiresAt                  DateTime?                      @db.Timestamptz(3)
+  statusReason                     String?
   points                           Int                            @default(0)
   level                            Int                            @default(1)
   vipLevel                         Int                            @default(0)
@@ -534,10 +559,20 @@ model User {
   uploads                          Upload[]
   authAccounts                     AuthAccount[]
   authPasskeys                     AuthPasskey[]
+  oauthClients                     OAuthClient[]                 @relation("OAuthClientOwner")
+  reviewedOAuthClients             OAuthClient[]                 @relation("OAuthClientReviewer")
+  paymentApplications              PaymentApplication[]          @relation("PaymentApplicationOwner")
+  reviewedPaymentApplications      PaymentApplication[]          @relation("PaymentApplicationReviewer")
+  paidPaymentTransactions           PaymentTransaction[]          @relation("PaymentTransactionPayer")
+  oauthAuthorizationCodes          OAuthAuthorizationCode[]
+  oauthAccessTokens                OAuthAccessToken[]
+  oauthRefreshTokens               OAuthRefreshToken[]
+  oauthConsents                    OAuthConsent[]
   userBadges                       UserBadge[]
   adminLogs                        AdminLog[]
   announcements                    Announcement[]                 @relation("announcementCreator")
   customPages                      CustomPage[]                   @relation("customPageCreator")
+  attachmentReferenceScanJobs      UploadReferenceScanJob[]       @relation("UploadReferenceScanJobAdmin")
   loginLogs                        UserLoginLog[]
   messageParticipants              ConversationParticipant[]
   sentDirectMessages               DirectMessage[]
@@ -561,6 +596,7 @@ model User {
   yinYangChallengeDailyStats       YinYangChallengeDailyStat[]
   moderatedZoneScopes              ModeratorZoneScope[]
   moderatedBoardScopes             ModeratorBoardScope[]
+  adminPermissionGrants            AdminPermissionGrant[]
   boardApplications                BoardApplication[]             @relation("boardApplicationApplicant")
   reviewedBoardApplications        BoardApplication[]             @relation("boardApplicationReviewer")
   aiReplyTasksTriggered            AiReplyTask[]                  @relation("AiReplyTaskTriggerUser")
@@ -613,6 +649,163 @@ model AuthPasskey {
 
   @@index([userId, createdAt])
   @@index([lastUsedAt])
+}
+
+model OAuthClient {
+  id               String                 @id @default(cuid())
+  ownerId          Int
+  clientId         String                 @unique
+  clientSecretHash String?
+  name             String
+  description      String?
+  homepageUrl      String?
+  logoUrl          String?
+  redirectUris     String[]
+  scopes           String[]
+  status           OAuthClientStatus      @default(PENDING)
+  reviewNote       String?
+  reviewedById     Int?
+  reviewedAt       DateTime?              @db.Timestamptz(3)
+  secretRotatedAt  DateTime?              @db.Timestamptz(3)
+  createdAt        DateTime               @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime               @updatedAt @db.Timestamptz(3)
+  owner            User                   @relation("OAuthClientOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  reviewer         User?                  @relation("OAuthClientReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  authorizationCodes OAuthAuthorizationCode[]
+  accessTokens       OAuthAccessToken[]
+  refreshTokens      OAuthRefreshToken[]
+  consents           OAuthConsent[]
+
+  @@index([ownerId, status, createdAt])
+  @@index([status, createdAt])
+  @@index([reviewedById, reviewedAt])
+}
+
+model OAuthAuthorizationCode {
+  id                  String      @id @default(cuid())
+  codeHash            String      @unique
+  clientId            String
+  userId              Int
+  redirectUri         String
+  scopes              String[]
+  codeChallenge       String
+  codeChallengeMethod String
+  nonce               String?
+  state               String?
+  expiresAt           DateTime    @db.Timestamptz(3)
+  consumedAt          DateTime?   @db.Timestamptz(3)
+  createdAt           DateTime    @default(now()) @db.Timestamptz(3)
+  client              OAuthClient @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  user                User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([clientId, createdAt])
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+}
+
+model OAuthAccessToken {
+  id              String      @id @default(cuid())
+  tokenHash       String      @unique
+  clientId        String
+  userId          Int
+  scopes          String[]
+  expiresAt       DateTime    @db.Timestamptz(3)
+  revokedAt       DateTime?   @db.Timestamptz(3)
+  createdAt       DateTime    @default(now()) @db.Timestamptz(3)
+  client          OAuthClient @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  user            User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens   OAuthRefreshToken[]
+
+  @@index([clientId, createdAt])
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+  @@index([revokedAt])
+}
+
+model OAuthRefreshToken {
+  id            String            @id @default(cuid())
+  tokenHash     String            @unique
+  accessTokenId String?
+  clientId      String
+  userId        Int
+  scopes        String[]
+  expiresAt     DateTime          @db.Timestamptz(3)
+  revokedAt     DateTime?         @db.Timestamptz(3)
+  createdAt     DateTime          @default(now()) @db.Timestamptz(3)
+  rotatedAt     DateTime?         @db.Timestamptz(3)
+  client        OAuthClient       @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  user          User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken   OAuthAccessToken? @relation(fields: [accessTokenId], references: [id], onDelete: SetNull)
+
+  @@index([accessTokenId])
+  @@index([clientId, userId])
+  @@index([userId, createdAt])
+  @@index([expiresAt])
+  @@index([revokedAt])
+}
+
+model OAuthConsent {
+  id        String      @id @default(cuid())
+  clientId  String
+  userId    Int
+  scopes    String[]
+  createdAt DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime    @updatedAt @db.Timestamptz(3)
+  client    OAuthClient @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, userId])
+  @@index([userId, updatedAt])
+}
+
+model PaymentApplication {
+  id              String                   @id @default(cuid())
+  ownerId         Int
+  paymentId       String                   @unique
+  secretHash      String
+  name            String
+  description     String?
+  homepageUrl     String?
+  callbackUrl     String
+  status          PaymentApplicationStatus @default(PENDING)
+  reviewNote      String?
+  reviewedById    Int?
+  reviewedAt      DateTime?                @db.Timestamptz(3)
+  secretRotatedAt DateTime?                @db.Timestamptz(3)
+  createdAt       DateTime                 @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime                 @updatedAt @db.Timestamptz(3)
+  owner           User                     @relation("PaymentApplicationOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  reviewer        User?                    @relation("PaymentApplicationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  transactions    PaymentTransaction[]
+
+  @@index([ownerId, status, createdAt])
+  @@index([status, createdAt])
+  @@index([reviewedById, reviewedAt])
+}
+
+model PaymentTransaction {
+  id             String                   @id @default(cuid())
+  transactionId  String                   @unique
+  applicationId  String
+  payerId        Int?
+  orderId        String
+  amount         Int
+  platformFee    Int                      @default(0)
+  merchantPoints Int
+  description    String
+  status         PaymentTransactionStatus @default(PENDING)
+  errorMessage   String?
+  paidAt         DateTime?                @db.Timestamptz(3)
+  expiresAt      DateTime                 @db.Timestamptz(3)
+  createdAt      DateTime                 @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime                 @updatedAt @db.Timestamptz(3)
+  application    PaymentApplication       @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  payer          User?                    @relation("PaymentTransactionPayer", fields: [payerId], references: [id], onDelete: SetNull)
+
+  @@unique([applicationId, orderId])
+  @@index([applicationId, status, createdAt])
+  @@index([payerId, createdAt])
+  @@index([status, expiresAt])
 }
 
 model UserLevelProgress {
@@ -792,6 +985,11 @@ model Zone {
   minViewVipLevel               Int                  @default(0)
   minPostVipLevel               Int                  @default(0)
   minReplyVipLevel              Int                  @default(0)
+  postRequiredVerificationTypeIds  String[]           @default([])
+  postRequiredBadgeIds             String[]           @default([])
+  replyRequiredVerificationTypeIds String[]           @default([])
+  replyRequiredBadgeIds            String[]           @default([])
+  postEditRulesJson             Json?
   postListDisplayMode           String?
   postListLoadMode              String?
   createdAt                     DateTime             @default(now()) @db.Timestamptz(3)
@@ -836,6 +1034,13 @@ model Board {
   minViewVipLevel                 Int?
   minPostVipLevel                 Int?
   minReplyVipLevel                Int?
+  postIdentityGateInherit          Boolean                  @default(true)
+  replyIdentityGateInherit         Boolean                  @default(true)
+  postRequiredVerificationTypeIds  String[]                 @default([])
+  postRequiredBadgeIds             String[]                 @default([])
+  replyRequiredVerificationTypeIds String[]                 @default([])
+  replyRequiredBadgeIds            String[]                 @default([])
+  postEditRulesJson               Json?
   postListDisplayMode             String?
   postListLoadMode                String?
   postCount                       Int                      @default(0)
@@ -886,6 +1091,20 @@ model ModeratorBoardScope {
   @@unique([moderatorId, boardId])
   @@index([boardId])
   @@index([moderatorId, createdAt])
+}
+
+model AdminPermissionGrant {
+  id            String   @id @default(cuid())
+  userId        Int
+  permissionKey String
+  allowed       Boolean  @default(true)
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, permissionKey])
+  @@index([userId])
+  @@index([permissionKey])
 }
 
 model BoardFollow {
@@ -1373,6 +1592,7 @@ model Notification {
   senderId    Int?
   relatedType RelatedType
   relatedId   String
+  url         String?
   title       String
   content     String
   isRead      Boolean          @default(false)
@@ -1537,6 +1757,7 @@ model VerificationType {
   iconText                 String?            @default("✔️")
   color                    String             @default("#2563eb")
   formSchemaJson           String?
+  pointsCost               Int                @default(0)
   sortOrder                Int                @default(0)
   status                   Boolean            @default(true)
   needRemark               Boolean            @default(true)
@@ -1669,10 +1890,61 @@ model Upload {
   createdAt       DateTime         @default(now()) @db.Timestamptz(3)
   user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   postAttachments PostAttachment[]
+  referenceSnapshot UploadReferenceSnapshot?
 
   @@unique([userId, bucketType, fileHash])
   @@index([fileHash])
   @@index([userId, createdAt])
+}
+
+model UploadReferenceScanJob {
+  id                  String                    @id @default(cuid())
+  kind                String
+  status              String                    @default("QUEUED")
+  backgroundJobId     String?
+  adminId             Int?
+  ip                  String?
+  keyword             String?
+  bucketType          String?
+  limit               Int?
+  total               Int                       @default(0)
+  scanned             Int                       @default(0)
+  referenced          Int                       @default(0)
+  orphan              Int                       @default(0)
+  deletedRecords      Int                       @default(0)
+  deletedFiles        Int                       @default(0)
+  retainedSharedFiles Int                       @default(0)
+  failed              Int                       @default(0)
+  errorMessage        String?
+  startedAt           DateTime?                 @db.Timestamptz(3)
+  finishedAt          DateTime?                 @db.Timestamptz(3)
+  createdAt           DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime                  @updatedAt @db.Timestamptz(3)
+  admin               User?                     @relation("UploadReferenceScanJobAdmin", fields: [adminId], references: [id], onDelete: SetNull)
+  snapshots           UploadReferenceSnapshot[]
+
+  @@index([kind, status, createdAt])
+  @@index([status, createdAt])
+  @@index([adminId, createdAt])
+  @@index([backgroundJobId])
+  @@index([createdAt])
+}
+
+model UploadReferenceSnapshot {
+  uploadId             String                  @id
+  scanJobId            String?
+  referenceStatus      String
+  referenceCount       Int                     @default(0)
+  postAttachmentCount  Int                     @default(0)
+  directReferenceCount Int                     @default(0)
+  referenceSourcesJson Json?
+  scannedAt            DateTime                @default(now()) @db.Timestamptz(3)
+  upload               Upload                  @relation(fields: [uploadId], references: [id], onDelete: Cascade)
+  scanJob              UploadReferenceScanJob? @relation(fields: [scanJobId], references: [id], onDelete: SetNull)
+
+  @@index([referenceStatus, scannedAt])
+  @@index([scanJobId])
+  @@index([scannedAt])
 }
 
 model PostAttachment {
@@ -1951,6 +2223,7 @@ model RssSourceApplication {
   siteName     String
   description  String?
   feedUrl      String
+  logoPath     String?
   status       RssSourceApplicationStatus @default(PENDING)
   reviewNote   String?
   reviewedById Int?

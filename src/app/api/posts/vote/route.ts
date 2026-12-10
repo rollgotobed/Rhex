@@ -1,5 +1,6 @@
 import { prisma } from "@/db/client"
 import { apiError, apiSuccess, createUserRouteHandler, readJsonBody, requireStringField } from "@/lib/api-route"
+import { revalidatePostDataCache, revalidatePostViewerCache } from "@/lib/post-detail-cache"
 
 export const POST = createUserRouteHandler(async ({ request, currentUser }) => {
   const body = await readJsonBody(request)
@@ -30,27 +31,21 @@ export const POST = createUserRouteHandler(async ({ request, currentUser }) => {
       apiError(400, "投票选项不存在")
     }
 
-    const existingVote = await tx.pollVote.findUnique({
-      where: {
-        postId_userId: {
-          postId,
-          userId: currentUser.id,
-        },
-      },
-      select: { id: true },
-    })
-
-    if (existingVote) {
-      apiError(400, "你已经投过票了")
-    }
-
-    await tx.pollVote.create({
+    // The unique (postId, userId) constraint is the concurrency authority.
+    // A prior read can race with another request, so increment only when this
+    // request actually inserts the vote.
+    const createdVote = await tx.pollVote.createMany({
       data: {
         postId,
         optionId,
         userId: currentUser.id,
       },
+      skipDuplicates: true,
     })
+
+    if (createdVote.count === 0) {
+      apiError(400, "你已经投过票了")
+    }
 
     await tx.pollOption.update({
       where: { id: optionId },
@@ -61,6 +56,9 @@ export const POST = createUserRouteHandler(async ({ request, currentUser }) => {
       },
     })
   })
+
+  revalidatePostDataCache({ postId })
+  revalidatePostViewerCache(currentUser.id)
 
   return apiSuccess(undefined, "投票成功")
 }, {

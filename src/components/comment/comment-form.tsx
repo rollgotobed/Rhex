@@ -1,7 +1,7 @@
 "use client"
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
-import { useEffect, useState } from "react"
+import { useState, useSyncExternalStore } from "react"
 
 import { AddonEditor } from "@/components/addon-editor"
 import { Kbd, KbdGroup } from "@/components/ui/kbd"
@@ -37,52 +37,50 @@ interface CommentFormProps {
   commentLoadMode?: CommentLoadMode
 }
 
-export function CommentForm({ postId, commentId, initialContent = "", mode = "create", editWindowMinutes = 5, parentId, replyToUserName, replyToCommentId, compact = false, onCancel, onSubmitted, disabledMessage, commentsVisibleToAuthorOnly = false, anonymousIdentityEnabled = false, anonymousIdentityDefaultChecked = false, anonymousIdentitySwitchVisible = false, markdownEmojiMap, embedded = false, commentLoadMode = COMMENT_LOAD_MODE_PAGINATION }: CommentFormProps) {
+function getInitialCommentContent(initialContent: string, mode: CommentFormProps["mode"], replyToUserName?: string) {
+  if (mode !== "create" || !replyToUserName) {
+    return initialContent
+  }
+
+  const prefix = `@${replyToUserName} `
+  return initialContent.startsWith(prefix) ? initialContent : `${prefix}${initialContent}`.trimStart()
+}
+
+function getCommentFormStateKey({
+  commentId,
+  initialContent = "",
+  mode = "create",
+  replyToUserName,
+  anonymousIdentityDefaultChecked = false,
+}: CommentFormProps) {
+  return JSON.stringify([commentId ?? "", initialContent, mode, replyToUserName ?? "", anonymousIdentityDefaultChecked])
+}
+
+export function CommentForm(props: CommentFormProps) {
+  return <CommentFormContent key={getCommentFormStateKey(props)} {...props} />
+}
+
+function CommentFormContent({ postId, commentId, initialContent = "", mode = "create", editWindowMinutes = 5, parentId, replyToUserName, replyToCommentId, compact = false, onCancel, onSubmitted, disabledMessage, commentsVisibleToAuthorOnly = false, anonymousIdentityEnabled = false, anonymousIdentityDefaultChecked = false, anonymousIdentitySwitchVisible = false, markdownEmojiMap, embedded = false, commentLoadMode = COMMENT_LOAD_MODE_PAGINATION }: CommentFormProps) {
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
-  const [content, setContent] = useState(initialContent)
+  const [content, setContent] = useState(() => getInitialCommentContent(initialContent, mode, replyToUserName))
   const [privateReplyRecipient, setPrivateReplyRecipient] = useState<PrivateReplyRecipient | null>(null)
   const [useAnonymousIdentity, setUseAnonymousIdentity] = useState(anonymousIdentityDefaultChecked)
   const [message, setMessage] = useState("")
   const [loading, setLoading] = useState(false)
-  const [expanded, setExpanded] = useState(mode === "edit" || !compact)
-  const [shortcutPlatform, setShortcutPlatform] = useState<ClientPlatform>("other")
-
-  useEffect(() => {
-    setContent(initialContent)
-    if (mode === "edit") {
-      setPrivateReplyRecipient(null)
-    }
-  }, [initialContent, mode])
-
-  useEffect(() => {
-    setUseAnonymousIdentity(anonymousIdentityDefaultChecked)
-  }, [anonymousIdentityDefaultChecked])
-
-  useEffect(() => {
-    setShortcutPlatform(getClientPlatform())
-  }, [])
-
-  useEffect(() => {
-    if (replyToUserName && mode === "create") {
-      setExpanded(true)
-      setContent((current) => {
-        const prefix = `@${replyToUserName} `
-        if (current.startsWith(prefix)) {
-          return current
-        }
-
-        return `${prefix}${current}`.trimStart()
-      })
-    }
-  }, [mode, replyToUserName])
+  const [expanded, setExpanded] = useState(mode === "edit" || !compact || (mode === "create" && Boolean(replyToUserName)))
+  const shortcutPlatform = useSyncExternalStore(
+    () => () => undefined,
+    getClientPlatform,
+    () => "other" satisfies ClientPlatform,
+  )
 
   const helperMessage = privateReplyRecipient
     ? `本次回复仅 ${privateReplyRecipient.displayName} 和你本人可见。`
     : commentsVisibleToAuthorOnly
     ? "当前帖子开启了评论仅楼主可见，你的评论仅楼主、管理员和你自己可见。"
-    : "可使用 @用户名 提及他人。"
+    : "可使用 @昵称/用户名 提及他人。"
   const primaryShortcutKey = shortcutPlatform === "mac" ? "Cmd" : "Ctrl"
   const formClassName = compact
     ? "min-w-0 w-full max-w-full flex flex-col gap-3 overflow-x-hidden rounded-[18px] border border-border bg-card p-4"
@@ -215,7 +213,7 @@ export function CommentForm({ postId, commentId, initialContent = "", mode = "cr
         minHeight={compact ? 120 : 180}
         uploadFolder="comments"
         markdownEmojiMap={markdownEmojiMap}
-        placeholder={mode === "edit" ? `修改评论内容…可在 ${editWindowMinutes} 分钟内编辑` : replyToUserName ? `回复 @${replyToUserName}…` : "写下你的回复…支持 @用户名 提及"}
+        placeholder={mode === "edit" ? `修改评论内容…可在 ${editWindowMinutes} 分钟内编辑` : replyToUserName ? `回复 @${replyToUserName}…` : "写下你的回复…支持 @昵称/用户名 提及"}
         shellClassName={embedded ? "rounded-none border-0 bg-transparent shadow-none" : undefined}
         privateReplyPostId={postId}
         privateReplyRecipient={mode === "create" ? privateReplyRecipient : null}

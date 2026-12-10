@@ -15,7 +15,7 @@ import {
   useMarkdownImageUploadEnabled,
 } from "@/components/site-settings-provider"
 
-interface AddonEditorProps extends RefinedRichPostEditorProps {
+export interface AddonEditorProps extends RefinedRichPostEditorProps {
   context?: AddonEditorTarget
 }
 
@@ -30,6 +30,7 @@ export function AddonEditor({
   markdownEmojiMap,
   markdownImageUploadEnabled,
   shellClassName,
+  renderFullscreenInDialogPortal,
   privateReplyPostId,
   privateReplyRecipient,
   onPrivateReplyInsert,
@@ -51,6 +52,7 @@ export function AddonEditor({
     markdownEmojiMap: resolvedMarkdownEmojiMap,
     markdownImageUploadEnabled: resolvedMarkdownImageUploadEnabled,
     shellClassName,
+    renderFullscreenInDialogPortal,
     privateReplyPostId,
     privateReplyRecipient,
     onPrivateReplyInsert,

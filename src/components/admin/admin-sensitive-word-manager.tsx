@@ -1,14 +1,14 @@
 ﻿"use client"
 
-import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { Ban, Shield, ShieldAlert, ShieldCheck } from "lucide-react"
+import { Ban, Shield, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react"
 import { useMemo, useState } from "react"
 
+import { AdminPaginationBar } from "@/components/admin/admin-pagination-bar"
 import { AdminSummaryStrip } from "@/components/admin/admin-summary-strip"
 import { showConfirm } from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
-import { Button, buttonVariants } from "@/components/ui/button"
+import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import {
   Card,
@@ -36,7 +36,6 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { formatDateTime, formatNumber } from "@/lib/formatters"
-import { cn } from "@/lib/utils"
 
 interface SensitiveWordItem {
   id: string
@@ -92,6 +91,7 @@ const text = {
   batchEnable: "批量启用",
   batchDisable: "批量停用",
   batchDelete: "批量删除",
+  clearAll: "一键清空",
   clearSelection: "取消选择",
   selectCurrentPage: "选择当前页规则",
   word: "敏感词",
@@ -109,6 +109,8 @@ const text = {
   deleteConfirmSuffix: "吗？删除后将立即失效。",
   batchDeleteTitle: "批量删除敏感词规则",
   batchDeleteConfirm: "确认删除已选中的",
+  clearAllTitle: "清空敏感词库",
+  clearAllConfirm: "确认清空全部敏感词规则吗？删除后所有敏感词拦截和替换规则将立即失效。",
   pagePrefix: "第",
   pageMiddle: "/",
   pageSuffix: "页",
@@ -272,6 +274,31 @@ export function AdminSensitiveWordManager({ data }: AdminSensitiveWordManagerPro
     }
   }
 
+  async function clearAllRules() {
+    const confirmed = await showConfirm({
+      title: text.clearAllTitle,
+      description: text.clearAllConfirm,
+      confirmText: text.clearAll,
+      variant: "danger",
+    })
+
+    if (!confirmed) {
+      return
+    }
+
+    setSaving(true)
+    const response = await fetch("/api/admin/sensitive-words", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clearAll: true }),
+    })
+    setSaving(false)
+    if (response.ok) {
+      setSelectedIds([])
+      router.refresh()
+    }
+  }
+
   function buildPageHref(page: number) {
     const search = new URLSearchParams({
       tab: "security",
@@ -377,6 +404,10 @@ export function AdminSensitiveWordManager({ data }: AdminSensitiveWordManagerPro
               <Button type="button" size="sm" className="rounded-full bg-red-600 px-3 text-xs text-white hover:bg-red-500" disabled={selectedCount === 0 || saving} onClick={batchRemoveRules}>
                 {text.batchDelete}
               </Button>
+              <Button type="button" variant="destructive" size="sm" className="rounded-full px-3 text-xs" disabled={saving || data.pagination.total === 0} onClick={clearAllRules}>
+                <Trash2 data-icon="inline-start" />
+                {text.clearAll}
+              </Button>
               {selectedCount > 0 ? (
                 <Button type="button" variant="ghost" size="sm" className="rounded-full px-3 text-xs" disabled={saving} onClick={() => setSelectedIds([])}>
                   {text.clearSelection}
@@ -384,6 +415,17 @@ export function AdminSensitiveWordManager({ data }: AdminSensitiveWordManagerPro
               ) : null}
             </div>
           </div>
+        ) : null}
+        {data.words.length > 0 ? (
+          <AdminPaginationBar
+            pagination={data.pagination}
+            buildPageHref={buildPageHref}
+            itemLabel={text.totalSuffix}
+            className="border-b border-border px-6 py-3"
+            align="center"
+            previousLabel={text.previousPage}
+            nextLabel={text.nextPage}
+          />
         ) : null}
         <CardContent className="px-0 py-0">
           {data.words.length === 0 ? (
@@ -449,44 +491,19 @@ export function AdminSensitiveWordManager({ data }: AdminSensitiveWordManagerPro
             </Table>
           )}
         </CardContent>
-        <CardFooter className="flex flex-col items-center justify-center gap-3">
-          <div className="flex flex-wrap items-center justify-center gap-3 text-center text-xs text-muted-foreground">
-            <span>{`${text.pagePrefix} ${data.pagination.page} ${text.pageMiddle} ${data.pagination.totalPages} ${text.pageSuffix}`}</span>
-            <span>{`${text.pageSizePrefix} ${data.pagination.pageSize} ${text.pageSizeSuffix}`}</span>
-            <span>{`${text.totalPrefix} ${data.pagination.total} ${text.totalSuffix}`}</span>
-          </div>
-          <div className="flex items-center justify-center gap-2">
-            <PaginationLink href={data.pagination.hasPrevPage ? buildPageHref(data.pagination.page - 1) : "#"} disabled={!data.pagination.hasPrevPage}>{text.previousPage}</PaginationLink>
-            <Badge variant="secondary" className="h-8 rounded-full px-3 text-sm">{data.pagination.page}</Badge>
-            <PaginationLink href={data.pagination.hasNextPage ? buildPageHref(data.pagination.page + 1) : "#"} disabled={!data.pagination.hasNextPage}>{text.nextPage}</PaginationLink>
-          </div>
+        <CardFooter>
+          <AdminPaginationBar
+            pagination={data.pagination}
+            buildPageHref={buildPageHref}
+            itemLabel={text.totalSuffix}
+            className="w-full"
+            align="center"
+            previousLabel={text.previousPage}
+            nextLabel={text.nextPage}
+          />
         </CardFooter>
       </Card>
     </div>
-  )
-}
-
-function PaginationLink({
-  href,
-  disabled,
-  children,
-}: {
-  href: string
-  disabled: boolean
-  children: React.ReactNode
-}) {
-  return (
-    <Link
-      href={href}
-      aria-disabled={disabled}
-      className={cn(
-        buttonVariants({ variant: "outline", size: "default" }),
-        "rounded-full px-3 text-xs",
-        disabled ? "pointer-events-none opacity-40" : ""
-      )}
-    >
-      {children}
-    </Link>
   )
 }
 

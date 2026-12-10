@@ -1,19 +1,31 @@
 import {
   createUserVerificationApplication,
   findApprovedUserVerification,
+  findApprovedUserVerificationByTypeAndUsername,
+  findActiveVerificationTypeBySlug,
   findLatestUserVerificationApplication,
   findVerificationTypeById,
   listActiveVerificationTypes,
   listUserVerificationApplications,
-  updateUserVerificationById,
+  lockUserVerificationState,
 } from "@/db/verification-queries"
+import { prisma } from "@/db/client"
 import { getCurrentUser } from "@/lib/auth"
+import { apiError } from "@/lib/api-route"
 import { enforceSensitiveText } from "@/lib/content-safety"
+import { isSvgMarkup } from "@/lib/icon-source"
+import { applyPointDelta, prepareScopedPointDelta } from "@/lib/point-center"
+import { POINT_LOG_EVENT_TYPES } from "@/lib/point-log-events"
+import { getSiteSettings } from "@/lib/site-settings"
+import { revalidateUserProfileMutation } from "@/lib/user-profile-revalidation"
+import { revalidateUserSurfaceCache } from "@/lib/user-surface"
+import { getUserAvatarPath, getUserDisplayName } from "@/lib/user-display"
 import { parseVerificationFormSchema, type VerificationFormField } from "@/lib/verification-form-schema"
 export type { VerificationFieldType, VerificationFormField } from "@/lib/verification-form-schema"
 
 export type VerificationBadgeView = {
   id: string
+  slug: string
   name: string
   iconText: string
   customIconText?: string | null
@@ -46,9 +58,42 @@ export type VerificationTypeListItem = {
   sortOrder: number
   status: boolean
   userLimit: number
+  pointsCost: number
   allowResubmitAfterReject: boolean
   formFields: VerificationFormField[]
   currentApplication?: UserVerificationView | null
+}
+
+export type VerificationTypeDetail = {
+  id: string
+  name: string
+  slug: string
+  description?: string | null
+  iconText: string
+  color: string
+  sortOrder: number
+  status: boolean
+  userLimit: number
+  pointsCost: number
+  allowResubmitAfterReject: boolean
+  needRemark: boolean
+  formFields: VerificationFormField[]
+  approvedUserCount: number
+  createdAt: string
+  updatedAt: string
+  featuredApplication?: VerificationDetailApplication | null
+}
+
+export type VerificationDetailApplication = {
+  id: string
+  customIconText?: string | null
+  customDescription?: string | null
+  user: {
+    id: number
+    username: string
+    displayName: string
+    avatarPath?: string | null
+  }
 }
 
 export type CurrentUserVerificationData = {
@@ -74,7 +119,33 @@ const CUSTOM_VERIFICATION_ICON_MAX_LENGTH = 24
 const CUSTOM_VERIFICATION_ICON_URL_MAX_LENGTH = 2048
 const REMOTE_ICON_URL_PATTERN = /^https?:\/\/\S+$/i
 const LOCAL_ICON_PATH_PATTERN = /^(\/|\.\/|\.\.\/)\S+$/
-const INLINE_SVG_PATTERN = /^<svg[\s\S]*<\/svg>$/i
+const VERIFICATION_CONTENT_MAX_LENGTH = 4_000
+const VERIFICATION_FORM_VALUE_MAX_LENGTH = 1_000
+const VERIFICATION_CUSTOM_DESCRIPTION_MAX_LENGTH = 600
+
+function normalizeVerificationFormResponse(input: Record<string, string>, fields: VerificationFormField[]) {
+  const allowedFieldIds = new Set(fields.map((field) => field.id))
+  const entries = Object.entries(input)
+
+  if (entries.length > Math.max(20, fields.length)) {
+    throw new Error("Verification form has too many fields")
+  }
+
+  const normalized: Record<string, string> = {}
+  for (const [key, value] of entries) {
+    if (!allowedFieldIds.has(key)) {
+      throw new Error("Verification form contains an invalid field")
+    }
+
+    const text = String(value ?? "").trim()
+    if (text.length > VERIFICATION_FORM_VALUE_MAX_LENGTH) {
+      throw new Error("Verification form value is too long")
+    }
+    normalized[key] = text
+  }
+
+  return normalized
+}
 
 function hasNonEmptyFormResponse(input: Record<string, string>) {
   return Object.values(input).some((value) => value.trim().length > 0)
@@ -87,7 +158,7 @@ function normalizeCustomVerificationIconText(input?: string | null) {
     return ""
   }
 
-  if (INLINE_SVG_PATTERN.test(normalized)) {
+  if (isSvgMarkup(normalized)) {
     throw new Error("请上传 SVG 文件或填写 SVG 链接，暂不支持直接粘贴 SVG 源码")
   }
 
@@ -124,6 +195,7 @@ function mapVerificationType(type: {
   sortOrder: number
   status: boolean
   userLimit: number
+  pointsCost: number
   allowResubmitAfterReject: boolean
 }) {
   return {
@@ -137,6 +209,7 @@ function mapVerificationType(type: {
     sortOrder: type.sortOrder,
     status: type.status,
     userLimit: type.userLimit,
+    pointsCost: type.pointsCost,
     allowResubmitAfterReject: type.allowResubmitAfterReject,
   }
 }
@@ -154,6 +227,7 @@ function mapApplication(application: {
   formResponseJson?: string | null
   type: {
     id: string
+    slug: string
     name: string
     iconText: string | null
     color: string
@@ -173,10 +247,36 @@ function mapApplication(application: {
     formResponse: parseFormResponseJson(application.formResponseJson),
     type: {
       id: application.type.id,
+      slug: application.type.slug,
       name: application.type.name,
       iconText: application.type.iconText?.trim() || "✔️",
       color: application.type.color,
       description: application.type.description,
+    },
+  }
+}
+
+function mapDetailApplication(application: {
+  id: string
+  customIconText: string | null
+  customDescription: string | null
+  user: {
+    id: number
+    username: string
+    nickname: string | null
+    avatarPath: string | null
+    status: string | null
+  }
+}): VerificationDetailApplication {
+  return {
+    id: application.id,
+    customIconText: application.customIconText,
+    customDescription: application.customDescription,
+    user: {
+      id: application.user.id,
+      username: application.user.username,
+      displayName: getUserDisplayName(application.user, application.user.username),
+      avatarPath: getUserAvatarPath(application.user),
     },
   }
 }
@@ -211,6 +311,7 @@ export async function getCurrentUserVerificationData(): Promise<CurrentUserVerif
     approvedVerification: approvedVerification
       ? {
           id: approvedVerification.type.id,
+          slug: approvedVerification.type.slug,
           name: approvedVerification.type.name,
           iconText: approvedVerification.type.iconText?.trim() || "✔️",
           customIconText: approvedVerification.customIconText,
@@ -241,14 +342,19 @@ export async function submitVerificationApplication(input: {
   customDescription?: string
   formResponse?: Record<string, string>
 }) {
-  const verificationType = await findVerificationTypeById(input.verificationTypeId)
+  const verificationTypeId = input.verificationTypeId.trim()
+  if (!verificationTypeId || verificationTypeId.length > 100) {
+    throw new Error("Invalid verification type")
+  }
+
+  const verificationType = await findVerificationTypeById(verificationTypeId)
 
   if (!verificationType || !verificationType.status) {
     throw new Error("认证类型不存在或已停用")
   }
 
   const existingApproved = await findApprovedUserVerification(input.userId)
-  const approvedSameTypeApplication = existingApproved?.typeId === input.verificationTypeId
+  const approvedSameTypeApplication = existingApproved?.typeId === verificationTypeId
     ? existingApproved
     : null
 
@@ -256,7 +362,7 @@ export async function submitVerificationApplication(input: {
     throw new Error(`你已通过 ${existingApproved.type.name}，暂不支持重复申请其它认证`)
   }
 
-  const latestApplication = await findLatestUserVerificationApplication(input.userId, input.verificationTypeId)
+  const latestApplication = await findLatestUserVerificationApplication(input.userId, verificationTypeId)
 
   if (latestApplication?.status === "PENDING") {
     throw new Error("该认证已在审核中，请等待后台审核")
@@ -272,7 +378,7 @@ export async function submitVerificationApplication(input: {
 
   const formFields = parseVerificationFormSchema(verificationType.formSchemaJson)
   const rawFormResponse = input.formResponse ?? {}
-  const normalizedFormResponse = Object.fromEntries(Object.entries(rawFormResponse).map(([key, value]) => [key, String(value ?? "").trim()]))
+  const normalizedFormResponse = normalizeVerificationFormResponse(rawFormResponse, formFields)
   const approvedFormResponse = approvedSameTypeApplication
     ? parseFormResponseJson(approvedSameTypeApplication.formResponseJson)
     : {}
@@ -281,6 +387,9 @@ export async function submitVerificationApplication(input: {
     : normalizedFormResponse
   const customIconText = normalizeCustomVerificationIconText(input.customIconText)
   const customDescription = String(input.customDescription ?? "").trim()
+  if (customDescription.length > VERIFICATION_CUSTOM_DESCRIPTION_MAX_LENGTH) {
+    throw new Error("Verification description is too long")
+  }
   const hasManualCustomizationChange = approvedSameTypeApplication
     ? customIconText !== (approvedSameTypeApplication.customIconText?.trim() ?? "")
       || customDescription !== (approvedSameTypeApplication.customDescription?.trim() ?? "")
@@ -307,6 +416,9 @@ export async function submitVerificationApplication(input: {
   const rawContent = approvedSameTypeApplication
     ? approvedSameTypeApplication.content
     : String(input.content ?? "").trim()
+  if (rawContent.length > VERIFICATION_CONTENT_MAX_LENGTH) {
+    throw new Error("Verification content is too long")
+  }
   const contentSafety = formFields.length === 0 && rawContent
     ? await enforceSensitiveText({ scene: "verification.content", text: rawContent })
     : null
@@ -321,14 +433,89 @@ export async function submitVerificationApplication(input: {
     throw new Error(formFields.length > 0 ? "请完善认证申请表单" : "请填写申请说明")
   }
 
-  const application = await createUserVerificationApplication({
-    userId: input.userId,
-    verificationTypeId: input.verificationTypeId,
-    content,
-    customIconText: customIconText || null,
-    customDescription: customDescriptionSafety?.sanitizedText || null,
-    formResponseJson: formFields.length > 0 ? JSON.stringify(sanitizedFormResponse) : null,
+  if (content.length > VERIFICATION_CONTENT_MAX_LENGTH) {
+    throw new Error("Verification application content is too long")
+  }
+
+  const shouldChargePoints = !approvedSameTypeApplication && verificationType.pointsCost > 0
+  const settings = shouldChargePoints ? await getSiteSettings() : null
+  const preparedApplicationCost = shouldChargePoints
+    ? await prepareScopedPointDelta({
+        scopeKey: "VERIFICATION_APPLICATION",
+        baseDelta: -verificationType.pointsCost,
+        userId: input.userId,
+      })
+    : null
+
+  const application = await prisma.$transaction(async (tx) => {
+    // Serialize application and unbind state for this user. A request guard only
+    // protects a short window and cannot prevent independent parallel writes.
+    const latestUser = await lockUserVerificationState(tx, input.userId)
+    if (!latestUser) {
+      throw new Error("用户不存在")
+    }
+
+    const approvedInTx = await tx.userVerification.findFirst({
+      where: { userId: input.userId, status: "APPROVED" },
+      orderBy: [{ reviewedAt: "desc" }, { submittedAt: "desc" }],
+      select: { id: true, typeId: true },
+    })
+    if ((approvedInTx?.id ?? null) !== (approvedSameTypeApplication?.id ?? null)) {
+      apiError(409, "认证状态已变化，请刷新后重试")
+    }
+    if (approvedInTx && approvedInTx.typeId !== verificationTypeId) {
+      apiError(409, "已经绑定其他已通过的认证")
+    }
+
+    const latestApplicationInTx = await tx.userVerification.findFirst({
+      where: {
+        userId: input.userId,
+        typeId: verificationTypeId,
+      },
+      orderBy: [{ submittedAt: "desc" }],
+      select: { status: true },
+    })
+    if (latestApplicationInTx?.status === "PENDING") {
+      throw new Error("该认证已在审核中，请等待后台审核")
+    }
+    if (latestApplicationInTx?.status === "REJECTED" && !verificationType.allowResubmitAfterReject && !approvedInTx) {
+      throw new Error("该认证类型不允许被驳回后重新提交")
+    }
+
+    const createdApplication = await createUserVerificationApplication({
+      userId: input.userId,
+      verificationTypeId: verificationTypeId,
+      content,
+      customIconText: customIconText || null,
+      customDescription: customDescriptionSafety?.sanitizedText || null,
+      formResponseJson: formFields.length > 0 ? JSON.stringify(sanitizedFormResponse) : null,
+      client: tx,
+    })
+
+    if (preparedApplicationCost && settings) {
+      await applyPointDelta({
+        tx,
+        userId: input.userId,
+        beforeBalance: latestUser.points,
+        prepared: preparedApplicationCost,
+        pointName: settings.pointName,
+        insufficientMessage: `${settings.pointName}不足，无法提交${verificationType.name}认证申请`,
+        reason: `提交${verificationType.name}认证申请`,
+        eventType: POINT_LOG_EVENT_TYPES.VERIFICATION_APPLICATION,
+        eventData: {
+          verificationTypeId: verificationType.id,
+          verificationTypeName: verificationType.name,
+          pointsCost: verificationType.pointsCost,
+        },
+      })
+    }
+
+    return createdApplication
   })
+
+  if (preparedApplicationCost) {
+    revalidateUserSurfaceCache(input.userId)
+  }
 
   return {
     ...application,
@@ -340,17 +527,82 @@ export async function submitVerificationApplication(input: {
   }
 }
 
-export async function unbindCurrentUserVerification(userId: number) {
-  const approvedApplication = await findApprovedUserVerification(userId)
-
-  if (!approvedApplication) {
-    throw new Error("当前没有已绑定的认证")
+export async function getVerificationTypeDetailBySlug(slug: string, options: {
+  username?: string | null
+} = {}): Promise<VerificationTypeDetail | null> {
+  const normalizedSlug = slug.trim()
+  if (!normalizedSlug) {
+    return null
   }
 
-  await updateUserVerificationById(approvedApplication.id, {
-    status: "CANCELLED",
-    note: "用户主动解除认证绑定",
-    reviewedAt: new Date(),
+  const verificationType = await findActiveVerificationTypeBySlug(normalizedSlug)
+  if (!verificationType) {
+    return null
+  }
+
+  const requestedUsername = options.username?.trim()
+  const featuredApplication = requestedUsername
+    ? await findApprovedUserVerificationByTypeAndUsername(verificationType.id, requestedUsername)
+    : null
+
+  return {
+    id: verificationType.id,
+    name: verificationType.name,
+    slug: verificationType.slug,
+    description: verificationType.description,
+    iconText: verificationType.iconText?.trim() || "✔️",
+    color: verificationType.color,
+    formFields: parseVerificationFormSchema(verificationType.formSchemaJson, {
+      allowFallbackLabel: true,
+      coerceInvalidType: true,
+    }),
+    sortOrder: verificationType.sortOrder,
+    status: verificationType.status,
+    userLimit: verificationType.userLimit,
+    pointsCost: verificationType.pointsCost,
+    allowResubmitAfterReject: verificationType.allowResubmitAfterReject,
+    needRemark: verificationType.needRemark,
+    approvedUserCount: verificationType._count.applications,
+    createdAt: verificationType.createdAt.toISOString(),
+    updatedAt: verificationType.updatedAt.toISOString(),
+    featuredApplication: featuredApplication ? mapDetailApplication(featuredApplication) : null,
+  }
+}
+
+export async function unbindCurrentUserVerification(userId: number) {
+  const result = await prisma.$transaction(async (tx) => {
+    const user = await lockUserVerificationState(tx, userId)
+    if (!user) {
+      throw new Error("用户不存在")
+    }
+
+    const current = await tx.userVerification.findFirst({
+      where: { userId, status: "APPROVED" },
+      orderBy: [{ reviewedAt: "desc" }, { submittedAt: "desc" }],
+      select: { id: true },
+    })
+    if (!current) {
+      throw new Error("当前没有已绑定的认证")
+    }
+
+    const cancelled = await tx.userVerification.updateMany({
+      where: { id: current.id, userId, status: "APPROVED" },
+      data: {
+        status: "CANCELLED",
+        note: "用户主动解除认证绑定",
+        reviewedAt: new Date(),
+      },
+    })
+    if (cancelled.count !== 1) {
+      apiError(409, "认证状态已变化，请刷新后重试")
+    }
+
+    return { username: user.username }
+  })
+
+  revalidateUserProfileMutation({
+    userId,
+    username: result.username,
   })
 }
 
@@ -367,6 +619,7 @@ export async function getUserApprovedVerificationBadge(userId: number | null | u
 
   return {
     id: application.type.id,
+    slug: application.type.slug,
     name: application.type.name,
     iconText: application.type.iconText?.trim() || "✔️",
     customIconText: application.customIconText,

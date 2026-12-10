@@ -251,6 +251,14 @@ export const ADDON_SLOT_KEYS = [
   "badge.hero.after",
   "badge.sidebar.before",
   "badge.sidebar.after",
+  "verification.page.before",
+  "verification.page.after",
+  "verification.hero.before",
+  "verification.hero.after",
+  "verification.application.before",
+  "verification.application.after",
+  "verification.sidebar.before",
+  "verification.sidebar.after",
   "terms.page.before",
   "terms.page.after",
   "terms.hero.before",
@@ -340,6 +348,7 @@ export const ADDON_ACTION_HOOK_NAMES = [
   "auth.identity.bind.after",
   "auth.identity.unbind.before",
   "auth.identity.unbind.after",
+  "oauth.client.application.changed",
   "auth.password.change.before",
   "auth.password.change.after",
   "auth.password.reset.before",
@@ -355,6 +364,9 @@ export const ADDON_ACTION_HOOK_NAMES = [
   "task.complete.after",
   "check-in.submit.before",
   "check-in.submit.after",
+  "payment.application.changed",
+  "payment.transaction.created",
+  "payment.transaction.completed",
   "payment.paid.before",
   "payment.paid.after",
   "invite-code.purchase.before",
@@ -365,6 +377,10 @@ export const ADDON_ACTION_HOOK_NAMES = [
   "user.update.after",
   "user.notification-settings.update.before",
   "user.notification-settings.update.after",
+  "sms.verification-code.send.before",
+  "sms.verification-code.send.after",
+  "sms.verification-code.verify.before",
+  "sms.verification-code.verify.after",
   "addon.config.changed.before",
   "addon.config.changed.after",
   // ─── 以下为 v2 扩展 hook（类型映射见 AddonActionHookPayloadMap） ───
@@ -400,9 +416,13 @@ export const ADDON_ACTION_HOOK_NAMES = [
   "upload.file.before",
   "upload.file.after",
   // addon 生命周期
+  "addon.installed.before",
   "addon.installed.after",
+  "addon.uninstalled.before",
   "addon.uninstalled.after",
+  "addon.enabled.before",
   "addon.enabled.after",
+  "addon.disabled.before",
   "addon.disabled.after",
   "addon.api.request.before",
   "addon.api.request.after",
@@ -423,6 +443,12 @@ export const ADDON_WATERFALL_HOOK_NAMES = [
   "user.profile.introduction.value",
   "user.displayName.value",
   "user.avatar.url.value",
+  "user.publicUid.value",
+  "user.levelBadge.value",
+  "user.verificationBadge.value",
+  "user.displayedBadges.items",
+  "user.roleBadge.value",
+  "user.identityTags.items",
   "search.query.normalize",
   "seo.meta.title",
   "seo.meta.description",
@@ -441,6 +467,9 @@ export const ADDON_ASYNC_WATERFALL_HOOK_NAMES = [
   "sitemap.entries",
   "post.related.items",
   "post.content.render",
+  "points.settlement.resolve",
+  "post.tip.summary",
+  "user.profile.introduction.permission",
 ] as const
 
 export type AddonActionHookName = (typeof ADDON_ACTION_HOOK_NAMES)[number]
@@ -476,6 +505,7 @@ export interface AddonManifest {
     adminApis?: string[]
     backgroundJobs?: string[]
     providers?: string[]
+    hooks?: string[]
   }
   dependencies?: {
     addons?: string[]
@@ -753,6 +783,69 @@ export interface AddonUserSummary {
   vipLevel: number
 }
 
+export interface AddonPublicUserLevelBadge {
+  level: number
+  name: string
+  color: string
+  icon: string
+}
+
+export interface AddonPublicUserVerificationBadge {
+  id: string
+  slug?: string | null
+  name: string
+  color: string
+  iconText?: string | null
+  customIconText?: string | null
+  description?: string | null
+  customDescription?: string | null
+}
+
+export interface AddonPublicUserDisplayedBadge {
+  id: string
+  code?: string | null
+  name: string
+  description?: string | null
+  color: string
+  iconText?: string | null
+  displayOrder?: number | null
+}
+
+export type AddonPublicUserIdentityTagTone =
+  | "plain"
+  | "vip"
+  | "level"
+  | "orange"
+  | "sky"
+  | "danger"
+  | "warning"
+
+export interface AddonPublicUserIdentityTag {
+  key: string
+  label: string
+  tone?: AddonPublicUserIdentityTagTone
+  tooltip?: string | null
+  order?: number | null
+}
+
+export interface AddonPublicUserRoleBadge {
+  key: string
+  label: string
+  shortLabel?: string | null
+  tone?: AddonPublicUserIdentityTagTone
+  tooltip?: string | null
+}
+
+export interface AddonPublicUserPresentationPayload {
+  userId?: number
+  username?: string
+  role?: string
+  status?: string
+  level?: number
+  vipLevel?: number | null
+  badges?: string[]
+}
+
 export type AddonUserProfileVisibility = "PUBLIC" | "MEMBERS" | "PRIVATE"
 
 export interface AddonUserProfileRecord {
@@ -770,6 +863,26 @@ export interface AddonUserProfileRecord {
   activityVisibility: AddonUserProfileVisibility
   introductionVisibility: AddonUserProfileVisibility
   points: number
+}
+
+export interface AddonUserProfileIntroductionPermissionValue {
+  allowed: boolean
+  reason?: string | null
+}
+
+export type AddonUserProfileIntroductionPermissionAction = "edit" | "view"
+
+export interface AddonUserProfileIntroductionPermissionUser {
+  id: number
+  username: string
+  role: string
+  status: string
+  level: number
+  vipLevel: number
+  vipExpiresAt?: string | null
+  isVip: boolean
+  verificationTypeIds: string[]
+  badgeIds: string[]
 }
 
 export type AddonTaskCategory = "NEWBIE" | "DAILY" | "CHALLENGE"
@@ -1149,6 +1262,7 @@ export interface AddonNotificationCreateInput {
   content: string
   relatedType?: AddonNotificationRelatedType
   senderId?: number | null
+  url?: string
 }
 
 export interface AddonNotificationRecord {
@@ -1158,6 +1272,7 @@ export interface AddonNotificationRecord {
   senderId: number | null
   relatedType: AddonNotificationRelatedType
   relatedId: string
+  url: string | null
   title: string
   content: string
   createdAt: string
@@ -1220,6 +1335,69 @@ export interface AddonSmsApi {
   send: (input: AddonSmsSendInput) => Promise<AddonSmsSendResult>
 }
 
+export interface AddonSmsProviderSendInput {
+  phone: string
+  code?: string
+  scene?: string
+  templateCode?: string
+  templateParam?: Record<string, unknown>
+  signName?: string
+  outId?: string
+}
+
+export interface AddonSmsProviderSendResult {
+  provider?: string
+  sent?: boolean
+  messageId?: string | null
+  requestId?: string | null
+}
+
+export interface AddonSmsVerificationCodeSendInput {
+  phone: string
+  purpose: string
+  requestIp?: string | null
+  userAgent?: string | null
+  userId?: number | null
+}
+
+export interface AddonSmsVerificationCodeSendResult {
+  handled?: boolean
+  sent?: boolean
+  provider?: string
+  expiresAt?: string | null
+  message?: string | null
+  messageId?: string | null
+  requestId?: string | null
+}
+
+export interface AddonSmsVerificationCodeVerifyInput {
+  phone: string
+  code: string
+  purpose: string
+  requestIp?: string | null
+  userAgent?: string | null
+  userId?: number | null
+}
+
+export interface AddonSmsVerificationCodeVerifyResult {
+  handled?: boolean
+  ok?: boolean
+  provider?: string
+  message?: string | null
+  verifiedAt?: string | null
+}
+
+export interface AddonSmsProviderRuntimeHooks {
+  isRunnable?: (input: AddonSmsProviderSendInput) => AddonMaybePromise<boolean>
+  send?: (input: AddonSmsProviderSendInput) => AddonMaybePromise<AddonSmsProviderSendResult | void>
+  sendVerificationCode?: (
+    input: AddonSmsVerificationCodeSendInput,
+  ) => AddonMaybePromise<AddonSmsVerificationCodeSendResult | boolean | void>
+  verifyVerificationCode?: (
+    input: AddonSmsVerificationCodeVerifyInput,
+  ) => AddonMaybePromise<AddonSmsVerificationCodeVerifyResult | boolean | string | void>
+}
+
 export interface AddonUserFollowInput {
   followerId?: number
   followerUsername?: string
@@ -1260,6 +1438,44 @@ export interface AddonPointAdjustResult {
 
 export interface AddonPointsApi {
   adjust: (input: AddonPointAdjustInput) => Promise<AddonPointAdjustResult>
+}
+
+export interface AddonPointSettlementValue {
+  handled: boolean
+  userId: number
+  beforeBalance: number
+  afterBalance?: number | null
+  baseDelta: number
+  finalDelta: number
+  scopeKey: string
+  pointName: string
+  reason: string
+  eventType?: string | null
+  eventData?: unknown
+  relatedType?: string | null
+  relatedId?: string | null
+  insufficientMessage?: string | null
+  currencyCode?: string
+  currencyName?: string
+  metadata?: Record<string, unknown>
+}
+
+export interface AddonTipSummaryValue {
+  enabled: boolean
+  isLoggedIn: boolean
+  pointName: string
+  currentUserPoints: number
+  gifts: unknown[]
+  giftStats: unknown[]
+  recentGiftEvents: unknown[]
+  allowedAmounts: number[]
+  dailyLimit: number
+  perPostLimit: number
+  usedDailyCount: number
+  usedPostCount: number
+  tipCount: number
+  tipTotalPoints: number
+  topSupporters: unknown[]
 }
 
 export interface AddonBadgeSummary {
@@ -1485,6 +1701,23 @@ export interface AddonApiHandlerContext extends AddonExecutionContextBase {
  */
 export interface AddonActionHookPayloadMap {
   // ─── 认证 ───
+  "oauth.client.application.changed": {
+    action: "create" | "resubmit" | "admin-update" | "review" | "rotate-secret"
+    applicationId: string
+    clientId: string
+    ownerId: number
+    actorUserId?: number
+    name: string
+    homepageUrl: string | null
+    redirectUris: string[]
+    scopes: string[]
+    status: string
+    previousStatus?: string
+    nextStatus: string
+    reviewAction?: "approve" | "reject" | "disable"
+    reviewedById?: number | null
+    occurredAt: string
+  }
   "auth.logout.before": {
     userId: string
     username: string
@@ -1628,6 +1861,47 @@ export interface AddonActionHookPayloadMap {
     contentAdjusted: boolean
     profile: AddonUserProfileRecord
   }
+  // ─── 短信验证码 ───
+  "sms.verification-code.send.before": {
+    phone: string
+    purpose: string
+    requestIp?: string | null
+    userAgent?: string | null
+    userId?: number | null
+    handledByProvider?: string | null
+  }
+  "sms.verification-code.send.after": {
+    phone: string
+    purpose: string
+    requestIp?: string | null
+    userAgent?: string | null
+    userId?: number | null
+    provider: string
+    handledByProvider: boolean
+    expiresAt?: string | null
+    sent: boolean
+    messageId?: string | null
+    requestId?: string | null
+  }
+  "sms.verification-code.verify.before": {
+    phone: string
+    purpose: string
+    requestIp?: string | null
+    userAgent?: string | null
+    userId?: number | null
+    handledByProvider?: string | null
+  }
+  "sms.verification-code.verify.after": {
+    phone: string
+    purpose: string
+    requestIp?: string | null
+    userAgent?: string | null
+    userId?: number | null
+    provider: string
+    handledByProvider: boolean
+    ok: boolean
+    verifiedAt: string
+  }
   // ─── 举报 ───
   "report.create.before": {
     reporterId: number
@@ -1678,6 +1952,49 @@ export interface AddonActionHookPayloadMap {
     pointName: string
     makeUpCost?: number
   }
+  // ─── OAuth / Payment 应用 ───
+  "payment.application.changed": {
+    action: "create" | "resubmit" | "admin-update" | "review" | "rotate-secret"
+    applicationId: string
+    paymentId: string
+    ownerId: number
+    actorUserId?: number
+    name: string
+    homepageUrl: string | null
+    callbackUrl: string
+    status: string
+    previousStatus?: string
+    nextStatus: string
+    reviewAction?: "approve" | "reject" | "disable"
+    reviewedById?: number | null
+    occurredAt: string
+  }
+  "payment.transaction.created": {
+    transactionId: string
+    applicationId: string
+    paymentId: string
+    ownerId: number
+    externalReference: string
+    amount: number
+    platformFee: number
+    description: string
+    status: string
+    expiresAt: string
+    occurredAt: string
+  }
+  "payment.transaction.completed": {
+    transactionId: string
+    applicationId: string
+    paymentId: string
+    ownerId: number
+    payerUserId: number
+    externalReference: string
+    amount: number
+    platformFee: number
+    description?: string
+    paidAt: string
+    occurredAt: string
+  }
   // ─── 用户关系 ───
   "user.follow.toggle.before": {
     followerId: string
@@ -1721,7 +2038,21 @@ export interface AddonActionHookPayloadMap {
     url?: string
   }
   // ─── addon 生命周期 ───
+  "addon.installed.before": {
+    addonId: string
+    version: string
+    installAction: "install" | "upgrade" | "overwrite"
+    existingVersion?: string | null
+    hasExisting: boolean
+    replaceExisting: boolean
+    enableAfterInstall: boolean
+    originalName?: string | null
+  }
   "addon.installed.after": {
+    addonId: string
+    version: string
+  }
+  "addon.uninstalled.before": {
     addonId: string
     version: string
   }
@@ -1729,7 +2060,15 @@ export interface AddonActionHookPayloadMap {
     addonId: string
     version: string
   }
+  "addon.enabled.before": {
+    addonId: string
+    version: string
+  }
   "addon.enabled.after": {
+    addonId: string
+    version: string
+  }
+  "addon.disabled.before": {
     addonId: string
     version: string
   }
@@ -1776,6 +2115,12 @@ export interface AddonWaterfallHookValueMap {
   "user.profile.introduction.value": string
   "user.displayName.value": string
   "user.avatar.url.value": string
+  "user.publicUid.value": string
+  "user.levelBadge.value": AddonPublicUserLevelBadge | null
+  "user.verificationBadge.value": AddonPublicUserVerificationBadge | null
+  "user.displayedBadges.items": AddonPublicUserDisplayedBadge[]
+  "user.roleBadge.value": AddonPublicUserRoleBadge | null
+  "user.identityTags.items": AddonPublicUserIdentityTag[]
   "search.query.normalize": string
   "seo.meta.title": string
   "seo.meta.description": string
@@ -1847,6 +2192,16 @@ export interface AddonWaterfallHookPayloadMap {
     nextActivityVisibility: AddonUserProfileVisibility
     nextIntroductionVisibility: AddonUserProfileVisibility
   }
+  "user.displayName.value": AddonPublicUserPresentationPayload
+  "user.avatar.url.value": AddonPublicUserPresentationPayload
+  "user.publicUid.value": AddonPublicUserPresentationPayload & {
+    userId: number
+  }
+  "user.levelBadge.value": AddonPublicUserPresentationPayload
+  "user.verificationBadge.value": AddonPublicUserPresentationPayload
+  "user.displayedBadges.items": AddonPublicUserPresentationPayload
+  "user.roleBadge.value": AddonPublicUserPresentationPayload
+  "user.identityTags.items": AddonPublicUserPresentationPayload
   "breadcrumb.items": {
     scope: "admin"
     currentKey: string
@@ -1880,6 +2235,9 @@ export interface AddonAsyncWaterfallHookValueMap {
   }>
   "post.related.items": AddonPostRecord[]
   "post.content.render": string
+  "points.settlement.resolve": AddonPointSettlementValue
+  "post.tip.summary": AddonTipSummaryValue
+  "user.profile.introduction.permission": AddonUserProfileIntroductionPermissionValue
 }
 
 export interface AddonAsyncWaterfallHookPayloadMap {
@@ -1907,12 +2265,28 @@ export interface AddonAsyncWaterfallHookPayloadMap {
       senderId: number | null
       relatedType: string
       relatedId: string
+      url?: string | null
       title: string
       content: string
     }
   }
   "post.related.items": {
     postId: string
+  }
+  "points.settlement.resolve": {
+    source: "applyPointDelta"
+  }
+  "post.tip.summary": {
+    targetType: "post" | "comment"
+    postId?: string
+    commentId?: string
+    currentUserId?: number
+  }
+  "user.profile.introduction.permission": {
+    action: AddonUserProfileIntroductionPermissionAction
+    owner: AddonUserProfileIntroductionPermissionUser
+    viewer?: AddonUserProfileIntroductionPermissionUser | null
+    isOwner: boolean
   }
 }
 
@@ -2061,7 +2435,7 @@ export interface AddonWaterfallHookRegistration<
   description?: string
   transform: (
     context: AddonWaterfallHookContext<THook, TValue, TPayload>,
-  ) => TValue | undefined
+  ) => AddonMaybePromise<TValue | undefined>
 }
 
 export interface AddonAsyncWaterfallHookRegistration<

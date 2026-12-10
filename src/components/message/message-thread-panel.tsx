@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import type { ChangeEvent, ClipboardEvent, KeyboardEvent } from "react"
+import type { ChangeEvent, ClipboardEvent, KeyboardEvent as ReactKeyboardEvent } from "react"
 import { useEffect, useMemo, useRef, useState, useTransition } from "react"
 import { ChevronLeft, ChevronUp, ImageIcon, MessageSquareMore, Paperclip, Send, SmilePlus, Trash2 } from "lucide-react"
 
@@ -66,7 +66,7 @@ export function MessageThreadPanel({
   if (!conversation || !recipient) {
     if (loadingConversation) {
       return (
-        <div className="flex min-h-[calc(100vh-164px)] items-center justify-center rounded-xl bg-card px-6 text-center max-sm:min-h-[calc(100dvh-56px)] max-sm:rounded-none">
+        <div className="flex min-h-[calc(100vh-164px)] items-center justify-center rounded-xl border border-border bg-card px-6 text-center shadow-soft max-sm:min-h-[calc(100dvh-56px)] max-sm:rounded-none max-sm:border-x-0 max-sm:border-b-0 max-sm:shadow-none">
           <div>
             {onBack ? (
               <button
@@ -89,7 +89,7 @@ export function MessageThreadPanel({
 
     if (conversationError) {
       return (
-        <div className="flex min-h-[calc(100vh-164px)] items-center justify-center rounded-xl bg-card px-6 text-center max-sm:min-h-[calc(100dvh-56px)] max-sm:rounded-none">
+        <div className="flex min-h-[calc(100vh-164px)] items-center justify-center rounded-xl border border-border bg-card px-6 text-center shadow-soft max-sm:min-h-[calc(100dvh-56px)] max-sm:rounded-none max-sm:border-x-0 max-sm:border-b-0 max-sm:shadow-none">
           <div>
             {onBack ? (
               <button
@@ -111,7 +111,7 @@ export function MessageThreadPanel({
     }
 
     return (
-      <div className="flex min-h-[calc(100vh-164px)] items-center justify-center rounded-xl bg-card px-6 text-center max-sm:min-h-[calc(100dvh-56px)] max-sm:rounded-none">
+      <div className="flex min-h-[calc(100vh-164px)] items-center justify-center rounded-xl border border-border bg-card px-6 text-center shadow-soft max-sm:min-h-[calc(100dvh-56px)] max-sm:rounded-none max-sm:border-x-0 max-sm:border-b-0 max-sm:shadow-none">
         <div>
           <MessageSquareMore className="mx-auto h-10 w-10 text-muted-foreground" />
           <p className="mt-4 text-sm uppercase tracking-[0.28em] text-muted-foreground">Chat Thread</p>
@@ -181,6 +181,8 @@ function MessageThreadPanelContent({
   const threadRef = useRef<HTMLDivElement | null>(null)
   const imageInputRef = useRef<HTMLInputElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const emojiButtonRef = useRef<HTMLButtonElement | null>(null)
+  const emojiPanelRef = useRef<HTMLDivElement | null>(null)
   const shouldStickToBottomRef = useRef(true)
   const markdownEmojiMap = useMarkdownEmojiMap()
   const [draft, setDraft] = useState("")
@@ -213,12 +215,44 @@ function MessageThreadPanelContent({
     container.scrollTop = container.scrollHeight
   }, [conversation?.messages])
 
+  useEffect(() => {
+    if (!showEmojiPanel) {
+      return
+    }
+
+    function handlePointerDown(event: PointerEvent) {
+      const target = event.target
+      if (!(target instanceof Node)) {
+        return
+      }
+
+      if (emojiButtonRef.current?.contains(target) || emojiPanelRef.current?.contains(target)) {
+        return
+      }
+
+      setShowEmojiPanel(false)
+    }
+
+    function handleKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") {
+        setShowEmojiPanel(false)
+      }
+    }
+
+    document.addEventListener("pointerdown", handlePointerDown)
+    document.addEventListener("keydown", handleKeyDown)
+
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown)
+      document.removeEventListener("keydown", handleKeyDown)
+    }
+  }, [showEmojiPanel])
+
   function insertEmoji(emoji: string) {
     const element = textareaRef.current
 
     if (!element) {
       setDraft((current) => `${current}${emoji}`)
-      setShowEmojiPanel(false)
       return
     }
 
@@ -227,7 +261,6 @@ function MessageThreadPanelContent({
     const nextDraft = `${draft.slice(0, selectionStart)}${emoji}${draft.slice(selectionEnd)}`
 
     setDraft(nextDraft)
-    setShowEmojiPanel(false)
 
     requestAnimationFrame(() => {
       element.focus()
@@ -423,7 +456,7 @@ function MessageThreadPanelContent({
     await onLoadHistory()
   }
 
-  function handleDraftKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+  function handleDraftKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
     if (event.key !== "Enter" || event.nativeEvent.isComposing) {
       return
     }
@@ -440,7 +473,7 @@ function MessageThreadPanelContent({
   }
 
   return (
-    <div className="flex max-h-[calc(100vh-164px)] min-h-[calc(100vh-164px)] flex-col overflow-hidden rounded-xl bg-card max-sm:max-h-[calc(100dvh-56px)] max-sm:min-h-[calc(100dvh-56px)] max-sm:rounded-none">
+    <div className="flex max-h-[calc(100vh-164px)] min-h-[calc(100vh-164px)] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-soft max-sm:max-h-[calc(100dvh-56px)] max-sm:min-h-[calc(100dvh-56px)] max-sm:rounded-none max-sm:border-x-0 max-sm:border-b-0 max-sm:shadow-none">
       <div className="flex items-center justify-between gap-4 border-b border-border px-4 py-3 sm:px-5 sm:py-3.5">
         <div className="flex min-w-0 items-center gap-3 sm:gap-4">
           {onBack ? (
@@ -583,6 +616,7 @@ function MessageThreadPanelContent({
           <div className="mt-3 flex items-center justify-between gap-3 border-t border-border pt-3">
             <div className="relative flex items-center gap-2 text-xs text-muted-foreground">
               <button
+                ref={emojiButtonRef}
                 type="button"
                 aria-label="表情"
                 title="表情"
@@ -593,7 +627,7 @@ function MessageThreadPanelContent({
                 <span className="hidden sm:inline">表情</span>
               </button>
               {showEmojiPanel ? (
-                <div className="absolute bottom-[calc(100%+12px)] left-0 z-20 max-h-[min(340px,calc(100vh-160px))] w-[min(440px,calc(100vw-32px))] overflow-hidden rounded-[14px] border border-border bg-background p-0 shadow-2xl">
+                <div ref={emojiPanelRef} className="absolute bottom-[calc(100%+12px)] left-0 z-20 max-h-[min(340px,calc(100vh-160px))] w-[min(440px,calc(100vw-32px))] overflow-hidden rounded-[14px] border border-border bg-background p-0 shadow-2xl">
                   <EmojiPicker
                     items={emojiPickerItems}
                     columns={8}

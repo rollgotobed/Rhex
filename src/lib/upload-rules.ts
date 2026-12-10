@@ -1,6 +1,6 @@
 import path from "path"
 
-export const ALLOWED_UPLOAD_FOLDERS = ["avatars", "posts", "comments", "post-covers", "friend-links", "site-logo", "icon", "emoji", "message-images", "message-files"] as const
+export const ALLOWED_UPLOAD_FOLDERS = ["avatars", "posts", "comments", "post-covers", "friend-links", "site-logo", "icon", "emoji", "message-images", "message-files", "watermark"] as const
 
 export type UploadFolder = (typeof ALLOWED_UPLOAD_FOLDERS)[number]
 
@@ -56,6 +56,11 @@ export function normalizeUploadExtension(fileName: string) {
 
 export function isSafeUploadSegment(value: string) {
   return /^[a-zA-Z0-9._-]+$/.test(value) && !value.includes("..")
+}
+
+export function isSafeUploadPathSegments(value: readonly string[]) {
+  return value.length > 0
+    && value.every((segment) => segment !== "." && segment !== ".." && isSafeUploadSegment(segment))
 }
 
 export function getUploadMimeType(fileName: string) {

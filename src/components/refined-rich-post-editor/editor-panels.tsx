@@ -27,6 +27,7 @@ type FloatingPanelBaseProps = {
 
 type Base64DialogProps = {
   open: boolean
+  inFullscreenEditor: boolean
   value: string
   preview: string
   mode: "base64" | "private"
@@ -43,8 +44,17 @@ type Base64DialogProps = {
   onConfirmPrivate: () => void
 }
 
-export function Base64Dialog({
+export function Base64Dialog(props: Base64DialogProps) {
+  if (!props.open) {
+    return null
+  }
+
+  return <Base64DialogContent key={props.mode} {...props} />
+}
+
+function Base64DialogContent({
   open,
+  inFullscreenEditor,
   value,
   preview,
   mode,
@@ -83,15 +93,15 @@ export function Base64Dialog({
   }, [])
 
   React.useEffect(() => {
-    if (!open || mode !== "private" || !allowPrivateReply) {
+    if (mode !== "private" || !allowPrivateReply) {
       return
     }
 
     let cancelled = false
     const controller = new AbortController()
-    setLoadingUsers(true)
 
     const timeoutId = window.setTimeout(() => {
+      setLoadingUsers(true)
       const url = new URL("/api/users/search", window.location.origin)
       if (query.trim()) {
         url.searchParams.set("q", query.trim())
@@ -112,11 +122,11 @@ export function Base64Dialog({
 
           const nextUsers = Array.isArray(result?.data?.users)
             ? result.data.users
-                .map((user: { id?: unknown; username?: unknown; displayName?: unknown; role?: unknown; isPostAuthor?: unknown }) => ({
+                .map((user: { id?: unknown; username?: unknown; displayName?: unknown; roleLabel?: unknown; isPostAuthor?: unknown }) => ({
                   id: Number(user.id),
                   username: typeof user.username === "string" ? user.username : "",
                   displayName: typeof user.displayName === "string" ? user.displayName : "",
-                  role: user.role === "ADMIN" || user.role === "MODERATOR" || user.role === "USER" ? user.role : undefined,
+                  roleLabel: typeof user.roleLabel === "string" && user.roleLabel.trim() ? user.roleLabel.trim() : null,
                   isPostAuthor: user.isPostAuthor === true,
                 }))
                 .filter((user: PrivateReplyRecipient) => Number.isInteger(user.id) && user.id > 0 && user.username && user.displayName)
@@ -157,14 +167,6 @@ export function Base64Dialog({
     }
   }, [selectorOpen, updateSelectorPosition])
 
-  React.useEffect(() => {
-    if (!open) {
-      setQuery("")
-      setUsers([])
-      setSelectorOpen(false)
-    }
-  }, [open])
-
   const primaryDisabled = mode === "base64"
     ? !preview
     : !allowPrivateReply || !privateRecipient || !privateValue.trim()
@@ -176,6 +178,8 @@ export function Base64Dialog({
       size="lg"
       title="加密内容"
       description="选择加密方式保护你的内容。"
+      overlayClassName={inFullscreenEditor ? "z-[240]" : undefined}
+      contentClassName={inFullscreenEditor ? "z-[250]" : undefined}
       footer={(
         <div className="flex items-center justify-end gap-2">
           <button
@@ -272,7 +276,7 @@ export function Base64Dialog({
                           <span className="min-w-0 truncate">{user.displayName}</span>
                           <span className="flex shrink-0 items-center gap-1">
                             {user.isPostAuthor ? <Badge variant="secondary">楼主</Badge> : null}
-                            {user.role === "ADMIN" ? <Badge variant="outline">管理员</Badge> : null}
+                            {user.roleLabel ? <Badge variant="outline">{user.roleLabel}</Badge> : null}
                           </span>
                         </button>
                       ))

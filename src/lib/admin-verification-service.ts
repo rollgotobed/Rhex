@@ -9,10 +9,13 @@ import {
   updateVerificationTypeRecord,
 } from "@/db/admin-verification-queries"
 import { apiError, type JsonObject } from "@/lib/api-route"
+import { canAdminActorUsePermission, ensureAdminActorPermission } from "@/lib/admin-scope-permissions"
 import { getRequestIp, writeAdminLog } from "@/lib/admin"
 import type { AdminActor } from "@/lib/moderator-permissions"
+import { requireSiteAdminActor } from "@/lib/moderator-permissions"
 import { createSystemNotification } from "@/lib/notification-writes"
 import { getUserDisplayName } from "@/lib/user-display"
+import { revalidateUserProfileMutation } from "@/lib/user-profile-revalidation"
 import { parseVerificationFormSchema } from "@/lib/verification-form-schema"
 
 function normalizeText(value: unknown, fallback = "") {
@@ -36,6 +39,7 @@ function buildVerificationTypeWriteInput(body: JsonObject) {
     iconText: normalizeText(body.iconText, "✔️") || "✔️",
     color: normalizeText(body.color, "#2563eb") || "#2563eb",
     formSchemaJson: typeof body.formSchemaJson === "string" ? body.formSchemaJson : undefined,
+    pointsCost: Math.max(0, Math.floor(normalizeNumber(body.pointsCost))),
     sortOrder: normalizeNumber(body.sortOrder),
     status: body.status === undefined ? true : normalizeBoolean(body.status),
     needRemark: normalizeBoolean(body.needRemark),
@@ -64,6 +68,12 @@ function buildVerificationReviewNotification(params: {
 }
 
 export async function getVerificationAdminData() {
+  await ensureAdminActorPermission(
+    await requireSiteAdminActor(),
+    "admin.users.grantVerifications",
+    "无权限访问认证管理",
+  )
+
   const [types, applications] = await Promise.all([
     findAdminVerificationTypes(),
     findRecentVerificationApplications(),
@@ -81,6 +91,7 @@ export async function getVerificationAdminData() {
         allowFallbackLabel: true,
         coerceInvalidType: true,
       }),
+      pointsCost: type.pointsCost,
       sortOrder: type.sortOrder,
       status: type.status,
       needRemark: type.needRemark,
@@ -125,11 +136,32 @@ export async function getVerificationAdminData() {
   }
 }
 
+export async function getVerificationTypeOptions() {
+  const actor = await requireSiteAdminActor()
+  const canReadOptions = await canAdminActorUsePermission(actor, "admin.users.grantVerifications")
+    || await canAdminActorUsePermission(actor, "admin.users.grantBadges")
+
+  if (!canReadOptions) {
+    apiError(403, "无权限访问认证类型")
+  }
+
+  const types = await findAdminVerificationTypes()
+
+  return types.map((type) => ({
+    id: type.id,
+    name: type.name,
+    iconText: type.iconText ?? "✔️",
+    status: type.status,
+  }))
+}
+
 export async function createVerificationType(params: {
   body: JsonObject
   admin: AdminActor
   request: Request
 }) {
+  await ensureAdminActorPermission(params.admin, "admin.users.grantVerifications", "无权操作认证管理")
+
   const payload = buildVerificationTypeWriteInput(params.body)
   const { name, slug } = payload
 
@@ -148,6 +180,8 @@ export async function updateVerificationTypeOrReview(params: {
   admin: AdminActor
   request: Request
 }) {
+  await ensureAdminActorPermission(params.admin, "admin.users.grantVerifications", "无权操作认证管理")
+
   const id = normalizeText(params.body.id)
   const action = normalizeText(params.body.action)
   const requestIp = getRequestIp(params.request)
@@ -204,6 +238,10 @@ export async function updateVerificationTypeOrReview(params: {
     })
 
     await writeAdminLog(params.admin.id, `verification.review.${status.toLowerCase()}`, "USER_VERIFICATION", applicationId, `${status === "APPROVED" ? "通过" : "驳回"} ${getUserDisplayName(application.user)} 的 ${application.type.name} 认证申请`, requestIp)
+    revalidateUserProfileMutation({
+      userId: application.userId,
+      username: application.user.username,
+    })
     return { reviewed: true, status }
   }
 
@@ -225,6 +263,8 @@ export async function deleteVerificationType(params: {
   admin: AdminActor
   request: Request
 }) {
+  await ensureAdminActorPermission(params.admin, "admin.users.grantVerifications", "无权操作认证管理")
+
   const id = normalizeText(params.body.id)
 
   if (!id) {

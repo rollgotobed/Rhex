@@ -35,6 +35,10 @@ const adminSettingsSectionDetails: Record<
     label: "Markdown 表情",
     subTabs: [],
   },
+  "editor-toolbar": {
+    label: "编辑器工具栏",
+    subTabs: [],
+  },
   "footer-links": {
     label: "页脚导航",
     subTabs: [],
@@ -66,8 +70,9 @@ const adminSettingsSectionDetails: Record<
   },
   interaction: {
     label: "互动与热度",
-    defaultSubTab: "comments",
+    defaultSubTab: "access",
     subTabs: [
+      { key: "access", label: "访问控制" },
       { key: "comments", label: "评论展示" },
       { key: "mentions", label: "@ 推荐" },
       { key: "chat", label: "全站聊天室" },
@@ -98,6 +103,15 @@ const adminSettingsSectionDetails: Record<
       { key: "redeem-codes", label: "兑换码管理" },
     ],
   },
+  oauth: {
+    label: "OAuth",
+    defaultSubTab: "settings",
+    subTabs: [
+      { key: "settings", label: "服务设置" },
+      { key: "clients", label: "应用审核" },
+      { key: "payment", label: "Payment审核" },
+    ],
+  },
   upload: {
     label: "上传",
     defaultSubTab: "storage",
@@ -116,6 +130,7 @@ const legacySectionAliases: Partial<Record<AdminSettingsSectionKey, { section: k
 
 const subTabAliases: Partial<Record<keyof typeof adminSettingsSectionDetails, Record<string, string>>> = {
   interaction: {
+    "forum-access": "access",
     "comment-tip": "comments",
     messages: "chat",
     "site-chat": "chat",

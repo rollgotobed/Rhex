@@ -86,7 +86,7 @@ export async function createCommentFlow(input: {
     })
   }
 
-  const permission = checkBoardPermission(dbUser, postContext.settings, "reply")
+  const permission = checkBoardPermission(dbUser, postContext.settings, "reply", settings.pointName)
   if (!permission.allowed) {
     apiError(403, permission.message || "当前没有回复权限")
   }
@@ -235,7 +235,10 @@ export async function createCommentFlow(input: {
 
   return {
     postId,
+    postSlug: postContext.post.slug,
     boardId: postContext.post.boardId,
+    boardSlug: postContext.board.slug,
+    zoneSlug: postContext.zone?.slug,
     postAuthorId: postContext.post.authorId,
     settings,
     created,

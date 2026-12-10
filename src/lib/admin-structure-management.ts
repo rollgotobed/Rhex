@@ -1,3 +1,5 @@
+import type { PostEditWindowRule } from "@/lib/post-edit-window"
+
 export interface ZoneItem {
   id: string
   name: string
@@ -31,6 +33,11 @@ export interface ZoneItem {
 
   minPostVipLevel: number
   minReplyVipLevel: number
+  postRequiredVerificationTypeIds: string[]
+  postRequiredBadgeIds: string[]
+  replyRequiredVerificationTypeIds: string[]
+  replyRequiredBadgeIds: string[]
+  postEditRules: PostEditWindowRule[]
   postListDisplayMode: string | null
   postListLoadMode: string | null
   moderators: StructureModeratorItem[]
@@ -98,6 +105,18 @@ export interface BoardItem {
 
   minPostVipLevel: number | null
   minReplyVipLevel: number | null
+  postIdentityGateInherit: boolean
+  replyIdentityGateInherit: boolean
+  postRequiredVerificationTypeIds: string[]
+  postRequiredBadgeIds: string[]
+  replyRequiredVerificationTypeIds: string[]
+  replyRequiredBadgeIds: string[]
+  effectivePostRequiredVerificationTypeIds: string[]
+  effectivePostRequiredBadgeIds: string[]
+  effectiveReplyRequiredVerificationTypeIds: string[]
+  effectiveReplyRequiredBadgeIds: string[]
+  postEditRules: PostEditWindowRule[] | null
+  effectivePostEditRules: PostEditWindowRule[]
   postListDisplayMode: string | null
   postListLoadMode: string | null
   moderators: StructureModeratorItem[]
@@ -114,6 +133,18 @@ export interface StructureManagerData {
     canDeleteZone: boolean
     canDeleteBoard: boolean
   }
+  verificationTypes: Array<{
+    id: string
+    name: string
+    slug: string
+    status: boolean
+  }>
+  badges: Array<{
+    id: string
+    name: string
+    code: string
+    status: boolean
+  }>
   boardApplications: Array<{
     id: string
     applicantId: number

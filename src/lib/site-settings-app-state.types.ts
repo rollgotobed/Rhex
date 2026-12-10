@@ -11,6 +11,7 @@ import type { VipTierPricing } from "@/lib/vip-tier-pricing"
 import type { PasswordPolicySettings, PasswordStrength } from "@/lib/password-policy"
 import type { CaptchaMode } from "@/lib/shared/config-parsers"
 import type { EmailBusinessSwitchSettings } from "@/lib/email-business-switches"
+import type { WatermarkFontAsset } from "@/lib/watermark-lib"
 
 export type { PasswordStrength }
 export type { EmailBusinessSwitchSettings } from "@/lib/email-business-switches"
@@ -91,6 +92,23 @@ export function normalizeLeftSidebarDisplayMode(
   }
 }
 
+export type LeftSidebarNavigationMode = "DEFAULT" | "TREE"
+
+export function normalizeLeftSidebarNavigationMode(
+  value: unknown,
+  fallback: LeftSidebarNavigationMode = "DEFAULT",
+): LeftSidebarNavigationMode {
+  const normalized = typeof value === "string" ? value.trim().toUpperCase().replace(/-/g, "_") : ""
+
+  switch (normalized) {
+    case "DEFAULT":
+    case "TREE":
+      return normalized
+    default:
+      return fallback
+  }
+}
+
 export type ImageWatermarkPosition = "TOP_LEFT" | "TOP_RIGHT" | "BOTTOM_LEFT" | "BOTTOM_RIGHT" | "CENTER"
 
 export function normalizeImageWatermarkPosition(
@@ -127,7 +145,23 @@ export interface UploadObjectStorageSettings {
 
 export interface ImageWatermarkSettings {
   enabled: boolean
+  fontAssets: WatermarkFontAsset[]
+  textEnabled: boolean
   text: string
+  textPosition: ImageWatermarkPosition
+  textTiled: boolean
+  textOpacity: number
+  textFontSize: number
+  textFontFamily: string
+  textMargin: number
+  textColor: string
+  logoEnabled: boolean
+  logoPath: string
+  logoPosition: ImageWatermarkPosition
+  logoTiled: boolean
+  logoOpacity: number
+  logoMargin: number
+  logoScalePercent: number
   position: ImageWatermarkPosition
   tiled: boolean
   opacity: number
@@ -135,8 +169,6 @@ export interface ImageWatermarkSettings {
   fontFamily: string
   margin: number
   color: string
-  logoPath: string
-  logoScalePercent: number
 }
 
 export interface AttachmentFeatureSettings {
@@ -153,6 +185,8 @@ export interface MessageMediaSettings {
   imageUploadEnabled: boolean
   fileUploadEnabled: boolean
   promptAudioPath: string
+  realtimeEnabled: boolean
+  realtimeHeartbeatSeconds: number
 }
 
 export interface HomeSidebarAnnouncementSettings {
@@ -161,6 +195,10 @@ export interface HomeSidebarAnnouncementSettings {
 
 export interface LeftSidebarDisplaySettings {
   mode: LeftSidebarDisplayMode
+}
+
+export interface LeftSidebarNavigationSettings {
+  mode: LeftSidebarNavigationMode
 }
 
 export interface LeftSidebarHomeSettings {
@@ -180,6 +218,7 @@ export interface SiteBrandingSettings {
 
 export interface UserProfileDisplaySettings {
   ipLocationEnabled: boolean
+  introductionEnabled: boolean
 }
 
 export type SiteThemeCustomizationSettings = ThemeCustomizationSettings
@@ -200,6 +239,12 @@ export interface SiteSecuritySettings {
   sessionIpMismatchLogoutEnabled: boolean
   loginIpChangeEmailAlertEnabled: boolean
   passwordChangeRequireEmailVerification: boolean
+  oauthServerEnabled: boolean
+  oauthClientApplicationEnabled: boolean
+  paymentApplicationEnabled: boolean
+  paymentPlatformFeePercent: number
+  oauthAccessTokenTtlMinutes: number
+  oauthRefreshTokenTtlDays: number
 }
 
 export type SiteEmailBusinessSwitchSettings = EmailBusinessSwitchSettings
@@ -242,6 +287,10 @@ export interface CommentAccessSettings {
   loadMode: CommentLoadMode
 }
 
+export interface ForumAccessSettings {
+  requireLoginToBrowse: boolean
+}
+
 export interface SiteChatSettings {
   enabled: boolean
 }
@@ -267,6 +316,10 @@ export type InteractionGateCondition =
       enabled: true
     }
   | {
+      type: "PHONE_VERIFIED"
+      enabled: true
+    }
+  | {
       type: "REGISTERED_MINUTES"
       value: number
     }
@@ -287,18 +340,28 @@ export interface AuthProviderSettings {
   passkeyEnabled: boolean
 }
 
+export type SmsBuiltinProvider = "aliyun" | "tencent"
+
 export interface SmsProviderSettings {
   enabled: boolean
+  provider: SmsBuiltinProvider
   captchaMode: CaptchaMode
   aliyunEndpoint: string
   aliyunRegionId: string
   aliyunSignName: string
   aliyunTemplateCode: string
   aliyunCodeParamName: string
+  tencentRegion: string
+  tencentEndpoint: string
+  tencentSmsSdkAppId: string
+  tencentSignName: string
+  tencentTemplateId: string
+  tencentTemplateParamKeys: string[]
 }
 
 export interface AuthPageShowcaseSettings {
   enabled: boolean
+  text: string
 }
 
 export type VipLevelIconSettings = VipLevelIcons

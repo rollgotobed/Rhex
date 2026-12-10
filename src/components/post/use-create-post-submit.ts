@@ -1,5 +1,6 @@
 "use client"
 
+import { useRouter } from "next/navigation"
 import type { FormEvent } from "react"
 import { useEffect, useState } from "react"
 
@@ -9,6 +10,7 @@ import { getPostPath } from "@/lib/post-links"
 import { collectAddonFormFieldsFromFormData } from "@/lib/addon-form-fields"
 import { toast } from "@/components/ui/toast"
 import { buildSubmitRequest } from "@/components/post/create-post-form.shared"
+import { markContentMutated } from "@/lib/content-mutation-marker.client"
 
 interface UseCreatePostSubmitOptions {
   mode: "create" | "edit"
@@ -29,6 +31,7 @@ export function useCreatePostSubmit({
   onSuccess,
   resolveDraftBeforeSubmit,
 }: UseCreatePostSubmitOptions) {
+  const router = useRouter()
   const isEditMode = mode === "edit"
   const slowSubmitThresholdMs = 8000
   const [loading, setLoading] = useState(false)
@@ -38,8 +41,6 @@ export function useCreatePostSubmit({
 
   useEffect(() => {
     if (!loading) {
-      setShowSlowSubmitHint(false)
-      setSlowSubmitWaitSeconds(8)
       return
     }
 
@@ -110,7 +111,8 @@ export function useCreatePostSubmit({
 
       if (typeof window !== "undefined") {
         if (targetPath) {
-          window.location.assign(targetPath)
+          markContentMutated()
+          router.push(targetPath)
           return
         }
 
@@ -124,6 +126,8 @@ export function useCreatePostSubmit({
     } finally {
       setLoading(false)
       setSubmitStartedAt(null)
+      setShowSlowSubmitHint(false)
+      setSlowSubmitWaitSeconds(8)
     }
   }
 

@@ -5,12 +5,14 @@ import { useState, useTransition } from "react"
 import { AddonEditor } from "@/components/addon-editor"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Checkbox } from "@/components/ui/checkbox"
 import { IconPicker } from "@/components/ui/icon-picker"
 import { Input } from "@/components/ui/input"
 import { toast } from "@/components/ui/toast"
 import type {
   BoardSidebarLinkDraft,
   ModalMode,
+  PostEditRuleDraft,
   StructureFormState,
 } from "@/components/admin/admin-structure.types"
 import {
@@ -25,6 +27,7 @@ import {
 } from "@/components/admin/admin-structure.shared"
 import type { ZoneItem } from "@/lib/admin-structure-management"
 import type { StructureModeratorItem } from "@/lib/admin-structure-management"
+import { formatPostEditWindowLabel, type PostEditWindowRuleSubject } from "@/lib/post-edit-window"
 import { POST_LIST_DISPLAY_MODE_DEFAULT, POST_LIST_DISPLAY_MODE_GALLERY, POST_LIST_DISPLAY_MODE_WEIBO } from "@/lib/post-list-display"
 import { POST_LIST_LOAD_MODE_INFINITE, POST_LIST_LOAD_MODE_PAGINATION } from "@/lib/post-list-load-mode"
 import { Plus } from "lucide-react"
@@ -49,6 +52,28 @@ interface StructureTabProps {
   ) => void
   addSidebarLink: () => void
   removeSidebarLink: (index: number) => void
+}
+
+type PermissionOption = {
+  id: string
+  name: string
+  detail: string
+  status: boolean
+}
+
+interface StructureAccessTabProps extends StructureTabProps {
+  verificationTypes: Array<{
+    id: string
+    name: string
+    slug: string
+    status: boolean
+  }>
+  badges: Array<{
+    id: string
+    name: string
+    code: string
+    status: boolean
+  }>
 }
 
 export function StructureBasicTab({
@@ -144,7 +169,7 @@ export function StructureContentTab({
         <h4 className="text-sm font-semibold">节点规则</h4>
         <div className="mt-4 space-y-2">
           <p className="text-sm font-medium">节点规则 Markdown</p>
-          <AddonEditor context="admin" value={form.rulesMarkdown} onChange={(value) => updateField("rulesMarkdown", value)} placeholder="留空时前台显示系统默认节点规则" minHeight={220} uploadFolder="posts" />
+          <AddonEditor context="admin" value={form.rulesMarkdown} onChange={(value) => updateField("rulesMarkdown", value)} placeholder="留空时前台显示系统默认节点规则" minHeight={220} uploadFolder="posts" renderFullscreenInDialogPortal />
         </div>
       </div>
     </div>
@@ -231,7 +256,63 @@ export function StructureAccessTab({
   form,
   isBoard,
   updateField,
-}: StructureTabProps) {
+  verificationTypes,
+  badges,
+}: StructureAccessTabProps) {
+  const verificationOptions = verificationTypes.map((item) => ({
+    id: item.id,
+    name: item.name,
+    detail: item.slug,
+    status: item.status,
+  }))
+  const badgeOptions = badges.map((item) => ({
+    id: item.id,
+    name: item.name,
+    detail: item.code,
+    status: item.status,
+  }))
+
+  function toggleIdentityGateList(
+    field: "postRequiredVerificationTypeIds" | "postRequiredBadgeIds" | "replyRequiredVerificationTypeIds" | "replyRequiredBadgeIds",
+    id: string,
+    checked: boolean,
+  ) {
+    updateField(
+      field,
+      checked
+        ? Array.from(new Set([...form[field], id]))
+        : form[field].filter((item) => item !== id),
+    )
+  }
+
+  function addPostEditRule() {
+    updateField("postEditRules", [
+      ...form.postEditRules,
+      {
+        subject: "vip",
+        threshold: "1",
+        targetId: "",
+        minutes: "-1",
+      },
+    ])
+  }
+
+  function updatePostEditRule(index: number, patch: Partial<PostEditRuleDraft>) {
+    updateField(
+      "postEditRules",
+      form.postEditRules.map((rule, currentIndex) => currentIndex === index ? {
+        ...rule,
+        ...patch,
+        ...(patch.subject === "vip" || patch.subject === "level" ? { targetId: "" } : {}),
+        ...(patch.subject === "verification" || patch.subject === "badge" ? { threshold: "1" } : {}),
+      } : rule),
+    )
+  }
+
+  function removePostEditRule(index: number) {
+    updateField("postEditRules", form.postEditRules.filter((_, currentIndex) => currentIndex !== index))
+  }
+
   return (
     <div className="space-y-5">
       <div className="rounded-xl border border-border p-5">
@@ -288,12 +369,306 @@ export function StructureAccessTab({
       </div>
 
       <div className="rounded-xl border border-border p-5">
+        <h4 className="text-sm font-semibold">指定认证 / 勋章权限</h4>
+        <p className="mt-2 text-xs leading-6 text-muted-foreground">配置后，普通用户需要命中任一认证或勋章才可执行对应操作；管理员和版主不受此限制。</p>
+        <div className="mt-4 grid gap-4 xl:grid-cols-2">
+          <IdentityGateEditor
+            title="发帖权限增强"
+            mode={form.postIdentityGateMode}
+            isBoard={isBoard}
+            onModeChange={(value) => updateField("postIdentityGateMode", value)}
+            verificationOptions={verificationOptions}
+            badgeOptions={badgeOptions}
+            selectedVerificationIds={form.postRequiredVerificationTypeIds}
+            selectedBadgeIds={form.postRequiredBadgeIds}
+            onVerificationChange={(id, checked) => toggleIdentityGateList("postRequiredVerificationTypeIds", id, checked)}
+            onBadgeChange={(id, checked) => toggleIdentityGateList("postRequiredBadgeIds", id, checked)}
+          />
+          <IdentityGateEditor
+            title="回复权限增强"
+            mode={form.replyIdentityGateMode}
+            isBoard={isBoard}
+            onModeChange={(value) => updateField("replyIdentityGateMode", value)}
+            verificationOptions={verificationOptions}
+            badgeOptions={badgeOptions}
+            selectedVerificationIds={form.replyRequiredVerificationTypeIds}
+            selectedBadgeIds={form.replyRequiredBadgeIds}
+            onVerificationChange={(id, checked) => toggleIdentityGateList("replyRequiredVerificationTypeIds", id, checked)}
+            onBadgeChange={(id, checked) => toggleIdentityGateList("replyRequiredBadgeIds", id, checked)}
+          />
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-border p-5">
+        <h4 className="text-sm font-semibold">发帖编辑窗口策略</h4>
+        <p className="mt-2 text-xs leading-6 text-muted-foreground">未命中规则时使用站点设置里的帖子可编辑分钟数；命中多条规则时取最长时间，`-1` 表示不受时间限制。</p>
+        <div className="mt-4">
+          <PostEditRulesEditor
+            mode={form.postEditRuleMode}
+            isBoard={isBoard}
+            rules={form.postEditRules}
+            verificationOptions={verificationOptions}
+            badgeOptions={badgeOptions}
+            onModeChange={(value) => updateField("postEditRuleMode", value)}
+            onAdd={addPostEditRule}
+            onUpdate={updatePostEditRule}
+            onRemove={removePostEditRule}
+          />
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-border p-5">
         <h4 className="text-sm font-semibold">审核策略</h4>
         <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <Toggle label="开启发帖审核" checked={form.requirePostReview} onChange={(value) => updateField("requirePostReview", value)} />
           <Toggle label="开启回帖审核" checked={form.requireCommentReview} onChange={(value) => updateField("requireCommentReview", value)} />
         </div>
       </div>
+    </div>
+  )
+}
+
+function PostEditRulesEditor({
+  mode,
+  isBoard,
+  rules,
+  verificationOptions,
+  badgeOptions,
+  onModeChange,
+  onAdd,
+  onUpdate,
+  onRemove,
+}: {
+  mode: "inherit" | "custom"
+  isBoard: boolean
+  rules: PostEditRuleDraft[]
+  verificationOptions: PermissionOption[]
+  badgeOptions: PermissionOption[]
+  onModeChange: (value: "inherit" | "custom") => void
+  onAdd: () => void
+  onUpdate: (index: number, patch: Partial<PostEditRuleDraft>) => void
+  onRemove: (index: number) => void
+}) {
+  const disabled = isBoard && mode === "inherit"
+
+  return (
+    <div className="flex flex-col gap-4 rounded-xl border border-border/70 p-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h5 className="text-sm font-medium">特殊身份编辑时间</h5>
+          <p className="mt-1 text-xs text-muted-foreground">{rules.length > 0 ? `已配置 ${rules.length} 条规则` : "未配置时使用站点默认编辑时间"}</p>
+        </div>
+        {isBoard ? (
+          <SelectField
+            label="策略来源"
+            value={mode}
+            onValueChange={(value) => onModeChange(value === "custom" ? "custom" : "inherit")}
+            options={[
+              { value: "inherit", label: "继承分区" },
+              { value: "custom", label: "自定义规则" },
+            ]}
+          />
+        ) : null}
+      </div>
+
+      <div className={disabled ? "pointer-events-none flex flex-col gap-3 opacity-50" : "flex flex-col gap-3"}>
+        {rules.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
+            暂无特殊编辑窗口规则。
+          </div>
+        ) : null}
+        {rules.map((rule, index) => (
+          <PostEditRuleRow
+            key={`post-edit-rule-${index}`}
+            rule={rule}
+            index={index}
+            verificationOptions={verificationOptions}
+            badgeOptions={badgeOptions}
+            onUpdate={onUpdate}
+            onRemove={onRemove}
+          />
+        ))}
+        <div>
+          <Button type="button" variant="outline" className="h-9 rounded-full px-4 text-xs" onClick={onAdd}>
+            新增编辑规则
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function PostEditRuleRow({
+  rule,
+  index,
+  verificationOptions,
+  badgeOptions,
+  onUpdate,
+  onRemove,
+}: {
+  rule: PostEditRuleDraft
+  index: number
+  verificationOptions: PermissionOption[]
+  badgeOptions: PermissionOption[]
+  onUpdate: (index: number, patch: Partial<PostEditRuleDraft>) => void
+  onRemove: (index: number) => void
+}) {
+  const subjectOptions: Array<{ value: PostEditWindowRuleSubject; label: string }> = [
+    { value: "vip", label: "VIP 等级" },
+    { value: "level", label: "用户等级" },
+    { value: "verification", label: "指定认证" },
+    { value: "badge", label: "指定勋章" },
+  ]
+  const identityOptions = rule.subject === "verification" ? verificationOptions : badgeOptions
+  const targetLabel = rule.subject === "verification" ? "认证类型" : "勋章"
+  const minutes = Number(rule.minutes)
+  const minutesHint = Number.isFinite(minutes)
+    ? formatPostEditWindowLabel(minutes)
+    : "填写 -1 表示永久"
+
+  return (
+    <div className="rounded-[18px] border border-border bg-card/60 p-3">
+      <div className="grid gap-3 lg:grid-cols-[150px_minmax(160px,1fr)_minmax(160px,1fr)_auto] lg:items-end">
+        <SelectField
+          label="身份类型"
+          value={rule.subject}
+          onValueChange={(value) => onUpdate(index, { subject: value as PostEditWindowRuleSubject })}
+          options={subjectOptions}
+        />
+        {rule.subject === "vip" || rule.subject === "level" ? (
+          <Field
+            label={rule.subject === "vip" ? "最低 VIP 等级" : "最低用户等级"}
+            value={rule.threshold}
+            onChange={(value) => onUpdate(index, { threshold: value })}
+            placeholder="例如 3"
+          />
+        ) : (
+          <SelectField
+            label={targetLabel}
+            value={rule.targetId}
+            onValueChange={(value) => onUpdate(index, { targetId: value })}
+            options={[
+              { value: "", label: `请选择${targetLabel}` },
+              ...identityOptions.map((option) => ({
+                value: option.id,
+                label: `${option.name}${option.status ? "" : "（停用）"}`,
+              })),
+            ]}
+          />
+        )}
+        <Field
+          label="可编辑分钟数"
+          value={rule.minutes}
+          onChange={(value) => onUpdate(index, { minutes: value })}
+          placeholder="-1 永久，0 不可编辑"
+          help={<p>{minutesHint}</p>}
+        />
+        <Button type="button" variant="outline" className="h-9 rounded-full px-3 text-xs" onClick={() => onRemove(index)}>
+          删除
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function IdentityGateEditor({
+  title,
+  mode,
+  isBoard,
+  verificationOptions,
+  badgeOptions,
+  selectedVerificationIds,
+  selectedBadgeIds,
+  onModeChange,
+  onVerificationChange,
+  onBadgeChange,
+}: {
+  title: string
+  mode: "inherit" | "custom"
+  isBoard: boolean
+  verificationOptions: PermissionOption[]
+  badgeOptions: PermissionOption[]
+  selectedVerificationIds: string[]
+  selectedBadgeIds: string[]
+  onModeChange: (value: "inherit" | "custom") => void
+  onVerificationChange: (id: string, checked: boolean) => void
+  onBadgeChange: (id: string, checked: boolean) => void
+}) {
+  const disabled = isBoard && mode === "inherit"
+
+  return (
+    <div className="rounded-xl border border-border/70 p-4">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h5 className="text-sm font-medium">{title}</h5>
+          <p className="mt-1 text-xs text-muted-foreground">{selectedVerificationIds.length + selectedBadgeIds.length > 0 ? `已选择 ${selectedVerificationIds.length + selectedBadgeIds.length} 项` : "未限制认证或勋章"}</p>
+        </div>
+        {isBoard ? (
+          <SelectField
+            label="权限来源"
+            value={mode}
+            onValueChange={(value) => onModeChange(value === "custom" ? "custom" : "inherit")}
+            options={[
+              { value: "inherit", label: "继承分区" },
+              { value: "custom", label: "自定义名单" },
+            ]}
+          />
+        ) : null}
+      </div>
+
+      <div className={disabled ? "pointer-events-none mt-4 opacity-50" : "mt-4"}>
+        <IdentityGateOptionGroup
+          title="认证"
+          emptyText="暂无认证类型"
+          options={verificationOptions}
+          selectedIds={selectedVerificationIds}
+          onChange={onVerificationChange}
+        />
+        <IdentityGateOptionGroup
+          title="勋章"
+          emptyText="暂无勋章"
+          options={badgeOptions}
+          selectedIds={selectedBadgeIds}
+          onChange={onBadgeChange}
+        />
+      </div>
+    </div>
+  )
+}
+
+function IdentityGateOptionGroup({
+  title,
+  emptyText,
+  options,
+  selectedIds,
+  onChange,
+}: {
+  title: string
+  emptyText: string
+  options: PermissionOption[]
+  selectedIds: string[]
+  onChange: (id: string, checked: boolean) => void
+}) {
+  return (
+    <div className="mt-4">
+      <p className="text-xs font-medium text-muted-foreground">{title}</p>
+      {options.length === 0 ? (
+        <p className="mt-2 text-xs text-muted-foreground">{emptyText}</p>
+      ) : (
+        <div className="mt-2 grid gap-2">
+          {options.map((option) => (
+            <label key={option.id} className="flex cursor-pointer items-center gap-2 rounded-xl border border-border/70 px-3 py-2 text-sm">
+              <Checkbox
+                checked={selectedIds.includes(option.id)}
+                onCheckedChange={(checked) => onChange(option.id, checked === true)}
+                aria-label={option.name}
+              />
+              <span className="min-w-0 flex-1 truncate">{option.name}</span>
+              <span className="shrink-0 text-[11px] text-muted-foreground">{option.status ? option.detail : `${option.detail} · 停用`}</span>
+            </label>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

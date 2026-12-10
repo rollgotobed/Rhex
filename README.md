@@ -372,6 +372,36 @@ Rhex/
 
 </div>
 
+## 贡献者
+
+感谢所有通过 Pull Request 参与改进 Rhex 的贡献者。
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="https://github.com/momofa">
+        <img src="https://avatars.githubusercontent.com/u/8967108?v=4" width="72" height="72" alt="@momofa" />
+        <br />
+        <sub><b>@momofa</b></sub>
+      </a>
+    </td>
+    <td align="center">
+      <a href="https://github.com/Jasper4860">
+        <img src="https://avatars.githubusercontent.com/u/296827475?v=4" width="72" height="72" alt="@Jasper4860" />
+        <br />
+        <sub><b>@Jasper4860</b></sub>
+      </a>
+    </td>
+    <td align="center">
+      <a href="https://github.com/josephxzy">
+        <img src="https://avatars.githubusercontent.com/u/288314161?v=4" width="72" height="72" alt="@josephxzy" />
+        <br />
+        <sub><b>@josephxzy</b></sub>
+      </a>
+    </td>
+  </tr>
+</table>
+
 ## 贡献
 
 欢迎提交 Issue 和 Pull Request。
